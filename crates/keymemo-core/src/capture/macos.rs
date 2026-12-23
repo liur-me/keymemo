@@ -375,7 +375,7 @@ impl EngineEnvironment for MacLiveEnv {
             self.active_snapshot = Some(snap.clone());
             self.window_closed_at = None;
             if !self.timers.contains_key(&InternalTimer::AxHeartbeat) {
-                self.schedule_internal(InternalTimer::AxHeartbeat, 0.08);
+                self.schedule_internal(InternalTimer::AxHeartbeat, 0.025);
             }
             Some(snap)
         } else {
@@ -468,7 +468,31 @@ extern "C" fn on_key_down_trampoline(
         is_ctrl,
         is_alt: is_opt,
     };
+    let should_refresh_ax = !ev.is_primary_mod
+        && !ev.is_ctrl
+        && !ev.is_alt
+        && (matches!(
+            ev.key,
+            KeyCode::Backspace
+                | KeyCode::Left
+                | KeyCode::Right
+                | KeyCode::Up
+                | KeyCode::Down
+                | KeyCode::Tab
+                | KeyCode::PageTurnOrPunct
+        ) || ev
+            .chars
+            .chars()
+            .next()
+            .map(|c| c.is_alphabetic() || c == '\'')
+            .unwrap_or(false));
     rt.sm.handle_key_down(&ev, &mut rt.env, &mut rt.sink);
+    if should_refresh_ax && rt.env.is_cjk_ime_active() {
+        // Proactively refresh candidate AX snapshot 18ms after keyDown so WeType's
+        // async candidate paint / fuzzy rerank is captured before the user presses Space.
+        rt.env
+            .schedule_internal(InternalTimer::AxTrailingRefresh, 0.018);
+    }
 }
 
 extern "C" fn on_mouse_down_trampoline(ctx: *mut c_void, x: f64, y: f64) {
@@ -747,8 +771,10 @@ fn run_capture_loop(
                         .handle_snapshot_update(snap, &mut rt.env, &mut rt.sink);
                 }
                 InternalTimer::AxHeartbeat => {
-                    if rt.env.read_candidate_snapshot_sync().is_some() {
-                        rt.env.schedule_internal(InternalTimer::AxHeartbeat, 0.08);
+                    if let Some(snap) = rt.env.read_candidate_snapshot_sync() {
+                        rt.sm
+                            .handle_snapshot_update(Some(snap), &mut rt.env, &mut rt.sink);
+                        rt.env.schedule_internal(InternalTimer::AxHeartbeat, 0.025);
                     }
                 }
             }

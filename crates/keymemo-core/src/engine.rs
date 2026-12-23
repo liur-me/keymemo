@@ -147,6 +147,7 @@ struct PendingPunctCommit {
     typed_char: String,
     composing_raw: String,
     can_be_page_turn: bool,
+    recent_snapshots: Vec<CandidateSnapshot>,
 }
 
 struct LastDigitCommit {
@@ -476,7 +477,8 @@ impl InputStateMachine {
 
         if snap.summary() != pending.initial_summary {
             self.stats.rollover_fixed += 1;
-        } else if !pending.is_digit
+        }
+        if !pending.is_digit
             && !pending.composing_raw.is_empty()
             && !PinyinMatcher::covers(&chosen, &pending.composing_raw)
         {
@@ -532,7 +534,17 @@ impl InputStateMachine {
         let raw_snap = self.composing_raw.clone();
         let history_copy = self.recent_composition_snapshots.clone();
 
-        if dt < 0.030 {
+        let idx = index.clamp(1, snap.items.len().max(1));
+        let raw_chosen = snap
+            .text_for_index(idx)
+            .or_else(|| snap.items.first().map(|i| i.text.as_str()))
+            .unwrap_or("")
+            .to_string();
+        let pinyin_mismatch = !is_digit
+            && !raw_snap.is_empty()
+            && !PinyinMatcher::covers(&raw_chosen, &raw_snap);
+
+        if dt < 0.065 || pinyin_mismatch {
             let initial_summary = snap.summary();
             self.pending_rollover = Some(PendingRolloverCommit {
                 target_index: index,
@@ -543,16 +555,10 @@ impl InputStateMachine {
                 initial_summary,
                 recent_snapshots: history_copy,
             });
-            env.schedule(TimerKind::Rollover, 0.022);
+            env.schedule(TimerKind::Rollover, 0.028);
             return;
         }
 
-        let idx = index.clamp(1, snap.items.len().max(1));
-        let raw_chosen = snap
-            .text_for_index(idx)
-            .or_else(|| snap.items.first().map(|i| i.text.as_str()))
-            .unwrap_or("")
-            .to_string();
         let chosen = self.deduplicate_special_digit_slot_if_needed(&raw_chosen, &raw_snap, now, sink);
         if !chosen.is_empty() {
             if is_digit {
@@ -616,12 +622,24 @@ impl InputStateMachine {
             let idx = pending
                 .highlight_index
                 .clamp(1, pending.pre_snapshot.items.len().max(1));
-            let raw_chosen = pending
+            let mut raw_chosen = pending
                 .pre_snapshot
                 .text_for_index(idx)
                 .or_else(|| pending.pre_snapshot.items.first().map(|i| i.text.as_str()))
                 .unwrap_or("")
                 .to_string();
+            if !pending.composing_raw.is_empty()
+                && !PinyinMatcher::covers(&raw_chosen, &pending.composing_raw)
+            {
+                if let Some(recovered) = PinyinMatcher::recover_from_history(
+                    &raw_chosen,
+                    &pending.composing_raw,
+                    &pending.recent_snapshots,
+                ) {
+                    self.stats.rollover_fixed += 1;
+                    raw_chosen = recovered;
+                }
+            }
             let now = env.now();
             let chosen = self.deduplicate_special_digit_slot_if_needed(
                 &raw_chosen,
@@ -647,12 +665,14 @@ impl InputStateMachine {
         can_be_page_turn: bool,
         env: &mut dyn EngineEnvironment,
     ) {
+        self.record_composition_snapshot(&snap);
         self.pending_punct = Some(PendingPunctCommit {
             pre_snapshot: snap,
             highlight_index: self.highlight_index,
             typed_char,
             composing_raw: self.composing_raw.clone(),
             can_be_page_turn,
+            recent_snapshots: self.recent_composition_snapshots.clone(),
         });
         env.schedule(TimerKind::PunctCommit, 0.055);
     }
@@ -664,7 +684,8 @@ impl InputStateMachine {
         sink: &mut dyn OutputSink,
     ) {
         if self.pending_rollover.is_some() {
-            self.flush_pending_rollover(false, env, sink);
+            let allow_sync = matches!(event.key, KeyCode::Return);
+            self.flush_pending_rollover(allow_sync, env, sink);
         }
         if self.pending_punct.is_some() {
             self.resolve_pending_punct(false, env, sink);
@@ -765,6 +786,10 @@ impl InputStateMachine {
             let live_snap = env.read_candidate_snapshot_sync();
             if live_snap.is_some() && (self.is_composing || !self.composing_raw.is_empty()) {
                 self.composing_raw.pop();
+                self.last_composing_letter_time = env.now();
+                self.highlight_index = 1;
+                // Pre-backspace candidate frames no longer match the edited pinyin
+                self.recent_composition_snapshots.clear();
                 if self.composing_raw.is_empty() {
                     self.reset_composition_state(env);
                 }
@@ -931,14 +956,20 @@ impl InputStateMachine {
             self.flush_pending_english_now(env, sink);
             self.last_digit_commit = None;
             let mut out_str = event.chars.clone();
-            if env.is_cjk_ime_active() && self.last_commit_was_chinese {
+            if env.is_cjk_ime_active() {
                 if let Some(cn_p) = cn_punct_for(&event.chars) {
-                    let prev_is_digit = self
-                        .editor
-                        .last_edited_char()
-                        .map(|c| c.is_ascii_digit())
-                        .unwrap_or(false);
-                    if !(event.chars == "." && prev_is_digit) {
+                    let prev_ch = self.editor.last_edited_char();
+                    let prev_is_digit = prev_ch.map(|c| c.is_ascii_digit()).unwrap_or(false);
+                    let prev_is_ascii_alnum =
+                        prev_ch.map(|c| c.is_ascii_alphanumeric()).unwrap_or(false);
+                    let keep_ascii = match event.chars.as_str() {
+                        // Preserve decimals (3.14) and filenames/domains (README.md, github.com)
+                        "." => prev_is_digit || (!self.last_commit_was_chinese && prev_is_ascii_alnum),
+                        // Preserve times (18:51) and URL schemes (https:)
+                        ":" => prev_is_digit || (!self.last_commit_was_chinese && prev_is_ascii_alnum),
+                        _ => false,
+                    };
+                    if !keep_ascii {
                         out_str = cn_p.to_string();
                     }
                 }

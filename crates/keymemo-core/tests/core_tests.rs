@@ -612,3 +612,74 @@ fn state_machine_paste_opt_in_and_select_all_replace() {
     assert_eq!(sink.flushed.last().unwrap().edited, "x");
 }
 
+#[test]
+fn state_machine_recovers_stale_snapshot_after_backspace_and_pinyin_mismatch() {
+    let mut env = MockEnv::new();
+    let mut sink = RecordingSink::default();
+    let mut sm = InputStateMachine::new(KeyMemoConfig::default());
+
+    // 1. User accidentally types "zaghaode" -> WeType paints "咋刚好的"
+    for ch in "zaghaode".chars() {
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Other(1), ch.to_string()), &mut env, &mut sink);
+        env.advance(0.015, &mut sm, &mut sink);
+    }
+    let stale_snap = make_snap(&["咋刚好的"], env.now);
+    env.set_window(Some(stale_snap.clone()));
+    sm.handle_snapshot_update(Some(stale_snap), &mut env, &mut sink);
+
+    // 2. User backspaces inside composition ("zaghaode" -> "z") and retypes "hanghaode" ("zhanghaode")
+    for _ in 0..7 {
+        env.advance(0.02, &mut sm, &mut sink);
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Backspace, ""), &mut env, &mut sink);
+    }
+    for ch in "hanghaode".chars() {
+        env.advance(0.015, &mut sm, &mut sink);
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Other(1), ch.to_string()), &mut env, &mut sink);
+    }
+
+    // 3. Even 90ms later (>65ms rollover window!), AX is still stale showing "咋刚好的" when Space is pressed.
+    // Because PinyinMatcher::covers("咋刚好的", "zhanghaode") == false, rollover MUST trigger and wait!
+    env.advance(0.090, &mut sm, &mut sink);
+    sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Space, " "), &mut env, &mut sink);
+
+    // 12ms later WeType's AX updates to "账号的" before the 28ms rollover fires
+    env.advance(0.012, &mut sm, &mut sink);
+    let fresh_snap = make_snap(&["账号的"], env.now);
+    env.set_window(Some(fresh_snap.clone()));
+    sm.handle_snapshot_update(Some(fresh_snap), &mut env, &mut sink);
+
+    // User immediately hits Return to send chat message -> flushes rollover cleanly
+    env.advance(0.010, &mut sm, &mut sink);
+    env.set_window(None);
+    sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Return, "\r"), &mut env, &mut sink);
+
+    assert_eq!(sink.flushed.last().unwrap().edited, "账号的");
+    assert!(sm.stats.rollover_fixed >= 1);
+}
+
+#[test]
+fn state_machine_converts_cn_comma_after_english_word_in_cjk_ime() {
+    let mut env = MockEnv::new();
+    env.is_cjk_ime = true;
+    let mut sink = RecordingSink::default();
+    let mut sm = InputStateMachine::new(KeyMemoConfig::default());
+
+    // Type "MIT" as raw English inside CJK IME (committed via Enter raw)
+    for ch in "MIT".chars() {
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Other(1), ch.to_string()), &mut env, &mut sink);
+    }
+    env.advance(0.09, &mut sm, &mut sink); // PendingEnglish flushes "MIT", last_commit_was_chinese = false
+
+    // Press "," while CJK IME is STILL active -> must become full-width "，"
+    sm.handle_key_down(&KeyInputEvent::simple(KeyCode::PageTurnOrPunct, ","), &mut env, &mut sink);
+
+    // Numeric decimal "3.14" must still keep ASCII "."
+    sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Digit(3), "3"), &mut env, &mut sink);
+    sm.handle_key_down(&KeyInputEvent::simple(KeyCode::PageTurnOrPunct, "."), &mut env, &mut sink);
+    sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Digit(1), "1"), &mut env, &mut sink);
+    sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Digit(4), "4"), &mut env, &mut sink);
+    sm.flush_all("manual", &mut env, &mut sink);
+
+    assert_eq!(sink.flushed.last().unwrap().edited, "MIT，3.14");
+}
+
