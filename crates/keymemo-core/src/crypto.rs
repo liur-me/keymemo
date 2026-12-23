@@ -690,6 +690,7 @@ fn append_sealed_record(
     let file_path = device_shard_path(vault_dir, day_key, device_id);
     let mut file = OpenOptions::new()
         .create(true)
+        .read(true)
         .append(true)
         .open(&file_path)?;
     set_file_mode_0600(&file_path);
