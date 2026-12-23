@@ -1,0 +1,18 @@
+[package]
+name = "keymemo-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "keymemo"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+clap.workspace = true
+keymemo-core = { path = "../keymemo-core" }
+rpassword.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true

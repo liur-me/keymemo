@@ -1,0 +1,603 @@
+#import <Cocoa/Cocoa.h>
+#import <ApplicationServices/ApplicationServices.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <Carbon/Carbon.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <string.h>
+
+static pthread_mutex_t g_cache_lock = PTHREAD_MUTEX_INITIALIZER;
+static char g_front_app_name[256] = "Unknown";
+static char g_front_app_bundle[256] = "";
+static char g_input_source_id[256] = "";
+static _Atomic bool g_sleep_flag = false;
+static _Atomic bool g_lock_flag = false;
+static _Atomic bool g_cache_inited = false;
+static _Atomic uintptr_t g_active_runloop = 0;
+
+static void km_refresh_frontmost_locked(NSRunningApplication *app) {
+    const char *name = app.localizedName ? app.localizedName.UTF8String : "Unknown";
+    const char *bid = app.bundleIdentifier ? app.bundleIdentifier.UTF8String : "";
+    pthread_mutex_lock(&g_cache_lock);
+    strlcpy(g_front_app_name, name ? name : "Unknown", sizeof(g_front_app_name));
+    strlcpy(g_front_app_bundle, bid ? bid : "", sizeof(g_front_app_bundle));
+    pthread_mutex_unlock(&g_cache_lock);
+}
+
+static void km_refresh_tis_on_main(void) {
+    TISInputSourceRef src = TISCopyCurrentKeyboardInputSource();
+    const char *utf8 = "";
+    NSString *nsCopy = nil;
+    if (src != NULL) {
+        CFStringRef sid = (CFStringRef)TISGetInputSourceProperty(src, kTISPropertyInputSourceID);
+        if (sid != NULL) {
+            nsCopy = [(__bridge NSString *)sid copy];
+            if (nsCopy.UTF8String) {
+                utf8 = nsCopy.UTF8String;
+            }
+        }
+        CFRelease(src);
+    }
+    pthread_mutex_lock(&g_cache_lock);
+    strlcpy(g_input_source_id, utf8, sizeof(g_input_source_id));
+    pthread_mutex_unlock(&g_cache_lock);
+}
+
+static void km_tis_changed_cb(
+    CFNotificationCenterRef center,
+    void *observer,
+    CFNotificationName name,
+    const void *object,
+    CFDictionaryRef userInfo
+) {
+    (void)center; (void)observer; (void)name; (void)object; (void)userInfo;
+    km_refresh_tis_on_main();
+}
+
+static void km_wake_capture_runloop(void) {
+    CFRunLoopRef rl = (CFRunLoopRef)atomic_load(&g_active_runloop);
+    if (rl != NULL) {
+        CFRunLoopWakeUp(rl);
+    }
+}
+
+void km_macos_init_workspace_cache(void) {
+    if (atomic_exchange(&g_cache_inited, true)) {
+        return;
+    }
+
+    dispatch_block_t setupBlock = ^{
+        km_refresh_frontmost_locked([NSWorkspace sharedWorkspace].frontmostApplication);
+        km_refresh_tis_on_main();
+
+        NSNotificationCenter *nc = [NSWorkspace sharedWorkspace].notificationCenter;
+        [nc addObserverForName:NSWorkspaceDidActivateApplicationNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+            NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+            if (app) {
+                km_refresh_frontmost_locked(app);
+            }
+            km_refresh_tis_on_main();
+        }];
+
+        [nc addObserverForName:NSWorkspaceDidLaunchApplicationNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+            (void)note;
+            km_wake_capture_runloop();
+        }];
+
+        [nc addObserverForName:NSWorkspaceDidTerminateApplicationNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+            (void)note;
+            km_wake_capture_runloop();
+        }];
+
+        [nc addObserverForName:NSWorkspaceWillSleepNotification
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+            (void)note;
+            atomic_store(&g_sleep_flag, true);
+            atomic_store(&g_lock_flag, true);
+            km_wake_capture_runloop();
+        }];
+
+        [[NSDistributedNotificationCenter defaultCenter]
+            addObserverForName:@"com.apple.screenIsLocked"
+                        object:nil
+                         queue:[NSOperationQueue mainQueue]
+                    usingBlock:^(NSNotification *note) {
+            (void)note;
+            atomic_store(&g_lock_flag, true);
+            km_wake_capture_runloop();
+        }];
+
+        CFNotificationCenterAddObserver(
+            CFNotificationCenterGetDistributedCenter(),
+            NULL,
+            km_tis_changed_cb,
+            kTISNotifySelectedKeyboardInputSourceChanged,
+            NULL,
+            CFNotificationSuspensionBehaviorDeliverImmediately
+        );
+    };
+
+    if ([NSThread isMainThread]) {
+        setupBlock();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), setupBlock);
+    }
+}
+
+void km_macos_get_frontmost_app(char *name_buf, size_t name_cap, char *bid_buf, size_t bid_cap) {
+    pthread_mutex_lock(&g_cache_lock);
+    if (name_buf && name_cap > 0) {
+        strlcpy(name_buf, g_front_app_name, name_cap);
+    }
+    if (bid_buf && bid_cap > 0) {
+        strlcpy(bid_buf, g_front_app_bundle, bid_cap);
+    }
+    pthread_mutex_unlock(&g_cache_lock);
+}
+
+void km_macos_get_input_source_id(char *buf, size_t cap) {
+    if (!buf || cap == 0) return;
+    pthread_mutex_lock(&g_cache_lock);
+    strlcpy(buf, g_input_source_id, cap);
+    pthread_mutex_unlock(&g_cache_lock);
+}
+
+int32_t km_macos_get_pid_for_bundle(const char *bundle_id) {
+    if (!bundle_id || bundle_id[0] == '\0') return 0;
+    @autoreleasepool {
+        NSString *nsBid = [NSString stringWithUTF8String:bundle_id];
+        if (!nsBid) return 0;
+        NSArray<NSRunningApplication *> *apps =
+            [NSRunningApplication runningApplicationsWithBundleIdentifier:nsBid];
+        return apps.count > 0 ? (int32_t)apps.firstObject.processIdentifier : 0;
+    }
+}
+
+bool km_macos_is_secure_input_enabled(void) {
+    return IsSecureEventInputEnabled();
+}
+
+bool km_macos_is_focused_secure_field(void) {
+    @autoreleasepool {
+        AXUIElementRef sysWide = AXUIElementCreateSystemWide();
+        if (!sysWide) return false;
+        CFTypeRef focusedRef = NULL;
+        AXError err = AXUIElementCopyAttributeValue(sysWide, kAXFocusedUIElementAttribute, &focusedRef);
+        CFRelease(sysWide);
+        if (err != kAXErrorSuccess || !focusedRef) {
+            if (focusedRef) CFRelease(focusedRef);
+            return false;
+        }
+        bool isSecure = false;
+        CFTypeRef subroleRef = NULL;
+        if (AXUIElementCopyAttributeValue((AXUIElementRef)focusedRef, kAXSubroleAttribute, &subroleRef) == kAXErrorSuccess &&
+            subroleRef && CFGetTypeID(subroleRef) == CFStringGetTypeID()) {
+            NSString *subrole = (__bridge NSString *)subroleRef;
+            if ([subrole isEqualToString:@"AXSecureTextField"]) {
+                isSecure = true;
+            }
+        }
+        if (subroleRef) CFRelease(subroleRef);
+        CFRelease(focusedRef);
+        return isSecure;
+    }
+}
+
+bool km_macos_take_sleep_flag(void) {
+    return atomic_exchange(&g_sleep_flag, false);
+}
+
+bool km_macos_take_lock_flag(void) {
+    return atomic_exchange(&g_lock_flag, false);
+}
+
+int32_t km_macos_get_clipboard_string(char *buf, size_t cap) {
+    if (!buf || cap == 0) return 0;
+    @autoreleasepool {
+        NSString *s = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        if (!s || s.length == 0) return 0;
+        const char *utf8 = s.UTF8String;
+        if (!utf8) return 0;
+        size_t copied = strlcpy(buf, utf8, cap);
+        return (int32_t)(copied < cap ? copied : cap - 1);
+    }
+}
+
+void km_macos_check_permissions(bool *ax_out, bool *input_out) {
+    if (ax_out) *ax_out = AXIsProcessTrusted();
+    if (input_out) *input_out = CGPreflightListenEventAccess();
+}
+
+void km_macos_request_permissions(void) {
+    NSDictionary *opts = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};
+    AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)opts);
+    CGRequestListenEventAccess();
+}
+
+void km_macos_open_accessibility_settings(void) {
+    NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"];
+    if (url) {
+        [[NSWorkspace sharedWorkspace] openURL:url];
+    }
+}
+
+void km_macos_open_input_monitoring_settings(void) {
+    NSURL *url = [NSURL URLWithString:@"x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent"];
+    if (url) {
+        [[NSWorkspace sharedWorkspace] openURL:url];
+    }
+}
+
+void km_macos_reveal_in_finder(const char *path) {
+    if (!path) return;
+    @autoreleasepool {
+        NSString *nsPath = [NSString stringWithUTF8String:path];
+        if (!nsPath) return;
+        NSURL *url = [NSURL fileURLWithPath:nsPath];
+        [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[url]];
+    }
+}
+
+// MARK: - AX Snapshot Reader
+
+typedef struct {
+    const char *role;
+    const char *description;
+    const char *value;
+    double x;
+    double y;
+    double width;
+    double height;
+} KmRawAxNodeC;
+
+typedef bool (*KmAxWindowVisitorFn)(
+    void *ctx,
+    double win_x,
+    double win_y,
+    double win_w,
+    double win_h,
+    const KmRawAxNodeC *nodes,
+    size_t node_count
+);
+
+static bool km_ax_get_point(AXUIElementRef el, CFStringRef attr, CGPoint *out) {
+    CFTypeRef ref = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &ref) != kAXErrorSuccess || !ref) return false;
+    bool ok = false;
+    if (CFGetTypeID(ref) == AXValueGetTypeID()) {
+        ok = AXValueGetValue((AXValueRef)ref, kAXValueTypeCGPoint, out);
+    }
+    CFRelease(ref);
+    return ok;
+}
+
+static bool km_ax_get_size(AXUIElementRef el, CFStringRef attr, CGSize *out) {
+    CFTypeRef ref = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &ref) != kAXErrorSuccess || !ref) return false;
+    bool ok = false;
+    if (CFGetTypeID(ref) == AXValueGetTypeID()) {
+        ok = AXValueGetValue((AXValueRef)ref, kAXValueTypeCGSize, out);
+    }
+    CFRelease(ref);
+    return ok;
+}
+
+static NSString *km_ax_get_string(AXUIElementRef el, CFStringRef attr) {
+    CFTypeRef ref = NULL;
+    if (AXUIElementCopyAttributeValue(el, attr, &ref) != kAXErrorSuccess || !ref) return @"";
+    NSString *result = @"";
+    if (CFGetTypeID(ref) == CFStringGetTypeID()) {
+        result = [(__bridge NSString *)ref copy];
+    }
+    CFRelease(ref);
+    return result;
+}
+
+// Returns: 1 = matched & accepted by visitor, 0 = no matching window, -1 = invalid/dead pid
+int32_t km_macos_scan_ax_windows(int32_t pid, void *ctx, KmAxWindowVisitorFn visitor) {
+    if (pid <= 0 || !visitor) return 0;
+    @autoreleasepool {
+        AXUIElementRef appEl = AXUIElementCreateApplication((pid_t)pid);
+        if (!appEl) return -1;
+
+        CFTypeRef winsRef = NULL;
+        AXError err = AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsRef);
+        CFRelease(appEl);
+
+        if (err == kAXErrorInvalidUIElement || err == kAXErrorCannotComplete) {
+            if (winsRef) CFRelease(winsRef);
+            return -1;
+        }
+        if (err != kAXErrorSuccess || !winsRef || CFGetTypeID(winsRef) != CFArrayGetTypeID()) {
+            if (winsRef) CFRelease(winsRef);
+            return 0;
+        }
+
+        NSArray *windows = (__bridge NSArray *)winsRef;
+        int32_t matched = 0;
+
+        for (id winObj in windows) {
+            AXUIElementRef win = (__bridge AXUIElementRef)winObj;
+            CGPoint pos = CGPointZero;
+            CGSize sz = CGSizeZero;
+            if (!km_ax_get_point(win, kAXPositionAttribute, &pos) ||
+                !km_ax_get_size(win, kAXSizeAttribute, &sz)) {
+                continue;
+            }
+            CFTypeRef childrenRef = NULL;
+            if (AXUIElementCopyAttributeValue(win, kAXChildrenAttribute, &childrenRef) != kAXErrorSuccess ||
+                !childrenRef || CFGetTypeID(childrenRef) != CFArrayGetTypeID()) {
+                if (childrenRef) CFRelease(childrenRef);
+                continue;
+            }
+
+            NSArray *children = (__bridge NSArray *)childrenRef;
+            NSUInteger count = children.count;
+            if (count > 0 && count <= 128) {
+                NSMutableArray<NSString *> *retained = [NSMutableArray arrayWithCapacity:count * 3];
+                KmRawAxNodeC stackNodes[128];
+                for (NSUInteger i = 0; i < count; i++) {
+                    AXUIElementRef ch = (__bridge AXUIElementRef)children[i];
+                    NSString *role = km_ax_get_string(ch, kAXRoleAttribute);
+                    NSString *desc = km_ax_get_string(ch, kAXDescriptionAttribute);
+                    NSString *val = km_ax_get_string(ch, kAXValueAttribute);
+                    [retained addObject:role];
+                    [retained addObject:desc];
+                    [retained addObject:val];
+
+                    CGPoint cPos = CGPointZero;
+                    CGSize cSz = CGSizeZero;
+                    km_ax_get_point(ch, kAXPositionAttribute, &cPos);
+                    km_ax_get_size(ch, kAXSizeAttribute, &cSz);
+
+                    stackNodes[i].role = role.UTF8String ? role.UTF8String : "";
+                    stackNodes[i].description = desc.UTF8String ? desc.UTF8String : "";
+                    stackNodes[i].value = val.UTF8String ? val.UTF8String : "";
+                    stackNodes[i].x = cPos.x;
+                    stackNodes[i].y = cPos.y;
+                    stackNodes[i].width = cSz.width;
+                    stackNodes[i].height = cSz.height;
+                }
+                if (visitor(ctx, pos.x, pos.y, sz.width, sz.height, stackNodes, (size_t)count)) {
+                    matched = 1;
+                    CFRelease(childrenRef);
+                    break;
+                }
+            }
+            CFRelease(childrenRef);
+        }
+
+        CFRelease(winsRef);
+        return matched;
+    }
+}
+
+// MARK: - Dedicated Capture RunLoop (CGEventTap + AXObserver)
+
+typedef void (*KmKeyDownFn)(
+    void *ctx,
+    uint16_t keycode,
+    const char *utf8_chars,
+    bool is_shift,
+    bool is_cmd,
+    bool is_ctrl,
+    bool is_opt
+);
+typedef void (*KmMouseDownFn)(void *ctx, double x, double y);
+typedef void (*KmAxNotifyFn)(void *ctx);
+
+typedef struct {
+    void *ctx;
+    KmKeyDownFn on_key_down;
+    KmMouseDownFn on_mouse_down;
+    KmAxNotifyFn on_ax_notify;
+    CFMachPortRef tap;
+    CFRunLoopSourceRef tap_source;
+    AXObserverRef ax_observer;
+    CFRunLoopSourceRef ax_source;
+    int32_t attached_pid;
+    CFRunLoopRef runloop;
+} KmCaptureSession;
+
+static CGEventRef km_event_tap_cb(
+    CGEventTapProxy proxy,
+    CGEventType type,
+    CGEventRef event,
+    void *userInfo
+) {
+    (void)proxy;
+    KmCaptureSession *sess = (KmCaptureSession *)userInfo;
+    if (!sess) return event;
+
+    if (type == kCGEventTapDisabledByTimeout || type == kCGEventTapDisabledByUserInput) {
+        if (sess->tap) {
+            CGEventTapEnable(sess->tap, true);
+        }
+        return event;
+    }
+
+    if (type == kCGEventKeyDown && sess->on_key_down) {
+        CGEventFlags flags = CGEventGetFlags(event);
+        uint16_t keycode = (uint16_t)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
+        UniChar chars[8];
+        UniCharCount len = 0;
+        CGEventKeyboardGetUnicodeString(event, 8, &len, chars);
+
+        char utf8[32];
+        utf8[0] = '\0';
+        if (len > 0) {
+            @autoreleasepool {
+                NSString *s = [[NSString alloc] initWithCharacters:chars length:len];
+                if (s.UTF8String) {
+                    strlcpy(utf8, s.UTF8String, sizeof(utf8));
+                }
+            }
+        }
+        sess->on_key_down(
+            sess->ctx,
+            keycode,
+            utf8,
+            (flags & kCGEventFlagMaskShift) != 0,
+            (flags & kCGEventFlagMaskCommand) != 0,
+            (flags & kCGEventFlagMaskControl) != 0,
+            (flags & kCGEventFlagMaskAlternate) != 0
+        );
+    } else if (type == kCGEventLeftMouseDown && sess->on_mouse_down) {
+        CGPoint loc = CGEventGetLocation(event);
+        sess->on_mouse_down(sess->ctx, loc.x, loc.y);
+    }
+    return event;
+}
+
+static void km_ax_observer_cb(
+    AXObserverRef observer,
+    AXUIElementRef element,
+    CFStringRef notification,
+    void *refcon
+) {
+    (void)observer; (void)element; (void)notification;
+    KmCaptureSession *sess = (KmCaptureSession *)refcon;
+    if (sess && sess->on_ax_notify) {
+        sess->on_ax_notify(sess->ctx);
+    }
+}
+
+void km_capture_session_detach_ax(void *session_ptr) {
+    KmCaptureSession *sess = (KmCaptureSession *)session_ptr;
+    if (!sess) return;
+    if (sess->ax_observer) {
+        if (sess->ax_source && sess->runloop) {
+            CFRunLoopRemoveSource(sess->runloop, sess->ax_source, kCFRunLoopDefaultMode);
+        }
+        CFRelease(sess->ax_observer);
+        sess->ax_observer = NULL;
+        sess->ax_source = NULL;
+    }
+    sess->attached_pid = 0;
+}
+
+bool km_capture_session_attach_ax(void *session_ptr, int32_t pid) {
+    KmCaptureSession *sess = (KmCaptureSession *)session_ptr;
+    if (!sess || pid <= 0) {
+        km_capture_session_detach_ax(session_ptr);
+        return false;
+    }
+    if (sess->attached_pid == pid && sess->ax_observer != NULL) {
+        return true;
+    }
+    km_capture_session_detach_ax(session_ptr);
+
+    AXObserverRef obs = NULL;
+    if (AXObserverCreate((pid_t)pid, km_ax_observer_cb, &obs) != kAXErrorSuccess || !obs) {
+        return false;
+    }
+    AXUIElementRef appEl = AXUIElementCreateApplication((pid_t)pid);
+    if (!appEl) {
+        CFRelease(obs);
+        return false;
+    }
+
+    CFStringRef notes[] = {
+        kAXValueChangedNotification,
+        kAXWindowCreatedNotification,
+        kAXUIElementDestroyedNotification,
+        kAXLayoutChangedNotification
+    };
+    for (size_t i = 0; i < 4; i++) {
+        AXObserverAddNotification(obs, appEl, notes[i], sess);
+    }
+    CFRelease(appEl);
+
+    CFRunLoopSourceRef src = AXObserverGetRunLoopSource(obs);
+    if (src && sess->runloop) {
+        CFRunLoopAddSource(sess->runloop, src, kCFRunLoopDefaultMode);
+    }
+    sess->ax_observer = obs;
+    sess->ax_source = src;
+    sess->attached_pid = pid;
+    return true;
+}
+
+void *km_capture_session_create(
+    void *ctx,
+    KmKeyDownFn on_key_down,
+    KmMouseDownFn on_mouse_down,
+    KmAxNotifyFn on_ax_notify
+) {
+    KmCaptureSession *sess = (KmCaptureSession *)calloc(1, sizeof(KmCaptureSession));
+    if (!sess) return NULL;
+    sess->ctx = ctx;
+    sess->on_key_down = on_key_down;
+    sess->on_mouse_down = on_mouse_down;
+    sess->on_ax_notify = on_ax_notify;
+    sess->runloop = CFRunLoopGetCurrent();
+
+    CGEventMask mask = CGEventMaskBit(kCGEventKeyDown) | CGEventMaskBit(kCGEventLeftMouseDown);
+    CFMachPortRef tap = CGEventTapCreate(
+        kCGSessionEventTap,
+        kCGHeadInsertEventTap,
+        kCGEventTapOptionListenOnly,
+        mask,
+        km_event_tap_cb,
+        sess
+    );
+    if (!tap) {
+        free(sess);
+        return NULL;
+    }
+
+    CFRunLoopSourceRef source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0);
+    if (!source) {
+        CFMachPortInvalidate(tap);
+        CFRelease(tap);
+        free(sess);
+        return NULL;
+    }
+
+    sess->tap = tap;
+    sess->tap_source = source;
+    CFRunLoopAddSource(sess->runloop, source, kCFRunLoopDefaultMode);
+    CGEventTapEnable(tap, true);
+    atomic_store(&g_active_runloop, (uintptr_t)sess->runloop);
+    return sess;
+}
+
+void km_capture_session_run_once(double max_wait_secs) {
+    CFRunLoopRunInMode(kCFRunLoopDefaultMode, max_wait_secs, true);
+}
+
+void km_capture_session_wake(void) {
+    km_wake_capture_runloop();
+}
+
+void km_capture_session_destroy(void *session_ptr) {
+    KmCaptureSession *sess = (KmCaptureSession *)session_ptr;
+    if (!sess) return;
+    atomic_store(&g_active_runloop, 0);
+    km_capture_session_detach_ax(sess);
+    if (sess->tap_source && sess->runloop) {
+        CFRunLoopRemoveSource(sess->runloop, sess->tap_source, kCFRunLoopDefaultMode);
+        CFRelease(sess->tap_source);
+        sess->tap_source = NULL;
+    }
+    if (sess->tap) {
+        CGEventTapEnable(sess->tap, false);
+        CFMachPortInvalidate(sess->tap);
+        CFRelease(sess->tap);
+        sess->tap = NULL;
+    }
+    free(sess);
+}

@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/keymemo-core",
+    "crates/keymemo-cli",
+    "apps/desktop/src-tauri",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+authors = ["KeyMemo Contributors"]
+repository = "https://github.com/liur-me/keymemo"
+
+[workspace.dependencies]
+anyhow = "1"
+argon2 = "0.5"
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+directories = "6"
+hkdf = "0.12"
+pinyin = "0.11"
+rand = "0.8"
+rpassword = "7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+x25519-dalek = { version = "2", features = ["static_secrets", "zeroize"] }
+zeroize = { version = "1.8", features = ["derive"] }
+
+[profile.release]
+# Keep proc-macro dylib metadata intact on modern macOS linkers
+strip = false
+

@@ -1,0 +1,30 @@
+pub mod candidate;
+pub mod capture;
+pub mod crypto;
+pub mod editor;
+pub mod engine;
+pub mod export;
+pub mod models;
+pub mod pinyin_match;
+
+pub use candidate::{CandidateItem, CandidateParser, CandidateSnapshot, Point, RawAxNode, Rect};
+pub use capture::{
+    create_platform_capture, CaptureBackend, CaptureCallbacks, CaptureStatus, ImeAdapterRegistry,
+    ImeCandidateAdapter, PermissionState, WeTypeAdapter,
+};
+pub use crypto::{
+    init_vault, init_vault_with_device, init_vault_with_params, inspect_vault_state,
+    list_day_keys_in_dir, matches_search, summarize_day, KdfParams, VaultError, VaultInitState,
+    VaultMeta, VaultReader, VaultWriter, VAULT_FILE_EXT, VAULT_META_FILE,
+};
+pub use editor::{FlushedLine, LineEditor};
+pub use engine::{
+    is_self_app, EngineEnvironment, EngineStats, InputStateMachine, KeyCode, KeyInputEvent,
+    OutputSink, TimerKind,
+};
+pub use export::Exporter;
+pub use models::{
+    default_excluded_apps, generate_device_id, is_valid_day_key, local_day_key, sanitize_device_id,
+    DaySummary, ExcludedAppRule, KeyMemoConfig, KeyMemoPaths, MemoEntry,
+};
+pub use pinyin_match::PinyinMatcher;
