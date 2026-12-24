@@ -71,6 +71,8 @@ For the full cryptographic specification, AAD bindings, shard format, and threat
 | **macOS** (13+) | Full support | Implemented (`CGEventTap` + `AXObserver` + `ImeCandidateAdapter`) |
 | **Windows** | Full support | Adapter scaffold ready (`crates/keymemo-core/src/capture/windows.rs`) |
 | **Linux** | Full support | Adapter scaffold ready (`crates/keymemo-core/src/capture/linux.rs`) |
+| **Android** (AOSP, no GMS) | `keymemo-core` ready | Deferred — technically feasible via public `AccessibilityService` (sideload-only; see [`docs/MOBILE_FEASIBILITY.md`](docs/MOBILE_FEASIBILITY.md)) |
+| **iOS / HarmonyOS NEXT** | `keymemo-core` ready | Not viable without replacing your IME or violating zero-OCR / no-debug-bridge principles (see [`docs/MOBILE_FEASIBILITY.md`](docs/MOBILE_FEASIBILITY.md)) |
 
 ## Repository Layout
 
@@ -80,6 +82,7 @@ For the full cryptographic specification, AAD bindings, shard format, and threat
 | `crates/keymemo-cli` | Standalone `keymemo` CLI and read-only stdio MCP server (`keymemo mcp`) |
 | `apps/desktop` | Tauri v2 desktop app (single-instance guard, system tray, launch at login, sleep/screen-lock auto-lock, Warm Paper & Dusk Blue editorial journal UI) |
 | `docs/CRYPTO.md` | Cryptographic protocol, storage layout, and security boundaries |
+| `docs/MOBILE_FEASIBILITY.md` | Research conclusion on Android, iOS, and HarmonyOS NEXT platform constraints ([简体中文](docs/MOBILE_FEASIBILITY.zh-CN.md)) |
 | `scripts/build-macos.sh` | Open-source-friendly macOS build & local code-signing helper |
 
 ## Building from Source

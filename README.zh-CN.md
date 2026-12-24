@@ -75,6 +75,8 @@ KeyMemo 用极低侵入的方式，把**你自己输入的文字**加密保存�
 | **macOS** (13+) | 完整支持 | 已实现（`CGEventTap` + `AXObserver` + `ImeCandidateAdapter`） |
 | **Windows** | 完整支持 | 适配器骨架已预留（`crates/keymemo-core/src/capture/windows.rs`） |
 | **Linux** | 完整支持 | 适配器骨架已预留（`crates/keymemo-core/src/capture/linux.rs`） |
+| **Android**（AOSP，不依赖 GMS） | 核心库可复用 | 暂缓开发 —— 可通过官方 `AccessibilityService` 保留原输入法实现，但受限侧载与 ROM 保活（详见 [`docs/MOBILE_FEASIBILITY.zh-CN.md`](docs/MOBILE_FEASIBILITY.zh-CN.md)） |
+| **iOS / 纯血鸿蒙（HarmonyOS NEXT）** | 核心库可复用 | 系统级限制 —— 不换输入法且不走录屏 OCR / 无线调试旁路时无官方可行方案（详见 [`docs/MOBILE_FEASIBILITY.zh-CN.md`](docs/MOBILE_FEASIBILITY.zh-CN.md)） |
 
 ## 仓库结构
 
@@ -84,6 +86,7 @@ KeyMemo 用极低侵入的方式，把**你自己输入的文字**加密保存�
 | `crates/keymemo-cli` | 独立 `keymemo` 命令行工具与只读 stdio MCP Server（`keymemo mcp`） |
 | `apps/desktop` | Tauri v2 跨平台桌面端（单实例保护、系统托盘、开机自启、系统锁屏/休眠自动锁库、暖纸与暮蓝双主题手记阅读界面） |
 | `docs/CRYPTO.md` | 加密协议、分片存储格式与安全边界规范 |
+| `docs/MOBILE_FEASIBILITY.zh-CN.md` | 移动端（纯血鸿蒙 / iOS / Android）系统限制调研与暂缓结论（[English](docs/MOBILE_FEASIBILITY.md)） |
 | `scripts/build-macos.sh` | 开源友好的 macOS 本地构建与签名脚本 |
 
 ## 本地开发与构建
