@@ -658,7 +658,22 @@ pub fn matches_search(entry: &MemoEntry, query: &str, app_filter: Option<&str>) 
         let hay_edited = entry.edited_text.to_lowercase();
         let hay_raw = entry.raw_text.to_lowercase();
         let hay_app = entry.app_name.to_lowercase();
-        if !hay_edited.contains(&q) && !hay_raw.contains(&q) && !hay_app.contains(&q) {
+        let matches_title = entry
+            .window_title
+            .as_deref()
+            .map(|t| t.to_lowercase().contains(&q))
+            .unwrap_or(false);
+        let matches_url = entry
+            .context_url
+            .as_deref()
+            .map(|u| u.to_lowercase().contains(&q))
+            .unwrap_or(false);
+        if !hay_edited.contains(&q)
+            && !hay_raw.contains(&q)
+            && !hay_app.contains(&q)
+            && !matches_title
+            && !matches_url
+        {
             return false;
         }
     }

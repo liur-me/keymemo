@@ -105,6 +105,12 @@ pub trait EngineEnvironment {
     fn is_cjk_ime_active(&self) -> bool;
     fn frontmost_app_name(&self) -> String;
     fn frontmost_app_bundle_id(&self) -> String;
+    fn frontmost_window_title(&self) -> Option<String> {
+        None
+    }
+    fn frontmost_context_url(&self) -> Option<String> {
+        None
+    }
     fn clipboard_string(&self) -> Option<String>;
 
     fn read_candidate_snapshot_sync(&mut self) -> Option<CandidateSnapshot>;
@@ -310,7 +316,14 @@ impl InputStateMachine {
         }
         let app_name = env.frontmost_app_name();
         let bundle_id = env.frontmost_app_bundle_id();
-        if let Some(switched) = self.editor.switch_app_if_needed(&app_name, &bundle_id) {
+        let window_title = env.frontmost_window_title();
+        let context_url = env.frontmost_context_url();
+        if let Some(switched) = self.editor.switch_context_if_needed(
+            &app_name,
+            &bundle_id,
+            window_title.as_deref(),
+            context_url.as_deref(),
+        ) {
             sink.on_line_flushed(switched);
         }
         if text == "\n" {
@@ -331,7 +344,14 @@ impl InputStateMachine {
     ) {
         let app_name = env.frontmost_app_name();
         let bundle_id = env.frontmost_app_bundle_id();
-        if let Some(switched) = self.editor.switch_app_if_needed(&app_name, &bundle_id) {
+        let window_title = env.frontmost_window_title();
+        let context_url = env.frontmost_context_url();
+        if let Some(switched) = self.editor.switch_context_if_needed(
+            &app_name,
+            &bundle_id,
+            window_title.as_deref(),
+            context_url.as_deref(),
+        ) {
             sink.on_line_flushed(switched);
         }
         let (deleted, _) = self.editor.backspace(kind);
@@ -348,7 +368,14 @@ impl InputStateMachine {
     ) {
         let app_name = env.frontmost_app_name();
         let bundle_id = env.frontmost_app_bundle_id();
-        if let Some(switched) = self.editor.switch_app_if_needed(&app_name, &bundle_id) {
+        let window_title = env.frontmost_window_title();
+        let context_url = env.frontmost_context_url();
+        if let Some(switched) = self.editor.switch_context_if_needed(
+            &app_name,
+            &bundle_id,
+            window_title.as_deref(),
+            context_url.as_deref(),
+        ) {
             sink.on_line_flushed(switched);
         }
         if let Some(pasted) = extra_text {
@@ -715,10 +742,18 @@ impl InputStateMachine {
             sink.on_secure_input_changed(false);
         }
 
-        // 2. Self-process & app blacklist guard (KeyMemo itself is ALWAYS skipped)
+        // 2. Self-process, app blacklist & sensitive window-title guard
         let app_name = env.frontmost_app_name();
         let bundle_id = env.frontmost_app_bundle_id();
-        if is_self_app(&bundle_id, &app_name) || self.config.is_app_excluded(&bundle_id, &app_name) {
+        let title_excluded = env
+            .frontmost_window_title()
+            .as_deref()
+            .map(|t| self.config.is_title_excluded(t))
+            .unwrap_or(false);
+        if is_self_app(&bundle_id, &app_name)
+            || self.config.is_app_excluded(&bundle_id, &app_name)
+            || title_excluded
+        {
             self.stats.blacklist_skips += 1;
             env.cancel(TimerKind::PendingEnglish);
             self.pending_english.clear();
@@ -995,7 +1030,15 @@ impl InputStateMachine {
         }
         let app_name = env.frontmost_app_name();
         let bundle_id = env.frontmost_app_bundle_id();
-        if is_self_app(&bundle_id, &app_name) || self.config.is_app_excluded(&bundle_id, &app_name) {
+        let title_excluded = env
+            .frontmost_window_title()
+            .as_deref()
+            .map(|t| self.config.is_title_excluded(t))
+            .unwrap_or(false);
+        if is_self_app(&bundle_id, &app_name)
+            || self.config.is_app_excluded(&bundle_id, &app_name)
+            || title_excluded
+        {
             return;
         }
 

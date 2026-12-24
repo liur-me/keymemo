@@ -44,6 +44,12 @@ impl Drop for UnlockedSession {
                 e.raw_text.zeroize();
                 e.app_name.zeroize();
                 e.app_bundle_id.zeroize();
+                if let Some(t) = e.window_title.as_mut() {
+                    t.zeroize();
+                }
+                if let Some(u) = e.context_url.as_mut() {
+                    u.zeroize();
+                }
             }
             entries.clear();
         }

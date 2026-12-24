@@ -29,6 +29,7 @@ export interface KeyMemoConfig {
   deviceId?: string;
   includePasteContent: boolean;
   excludedApps: ExcludedAppRule[];
+  excludedTitleKeywords?: string[];
   idleFlushSecs: number;
   autostartEnabled: boolean;
   autoLockMinutes: number;
@@ -62,6 +63,8 @@ export interface MemoEntry {
   dayKey: string;
   appName: string;
   appBundleId: string;
+  windowTitle?: string | null;
+  contextUrl?: string | null;
   editedText: string;
   rawText: string;
   hadEdits: boolean;

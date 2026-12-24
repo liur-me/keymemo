@@ -2,6 +2,8 @@
 pub struct FlushedLine {
     pub app_name: String,
     pub app_bundle_id: String,
+    pub window_title: Option<String>,
+    pub context_url: Option<String>,
     pub reason: String,
     pub raw: String,
     pub edited: String,
@@ -12,6 +14,8 @@ pub struct FlushedLine {
 pub struct LineEditor {
     current_app_name: String,
     current_app_bundle_id: String,
+    current_window_title: Option<String>,
+    current_context_url: Option<String>,
     raw_buffer: String,
     edited_chars: Vec<char>,
     cursor_idx: usize,
@@ -41,7 +45,24 @@ impl LineEditor {
     }
 
     pub fn switch_app_if_needed(&mut self, name: &str, bundle_id: &str) -> Option<FlushedLine> {
-        if name != self.current_app_name || bundle_id != self.current_app_bundle_id {
+        self.switch_context_if_needed(name, bundle_id, None, None)
+    }
+
+    pub fn switch_context_if_needed(
+        &mut self,
+        name: &str,
+        bundle_id: &str,
+        window_title: Option<&str>,
+        context_url: Option<&str>,
+    ) -> Option<FlushedLine> {
+        let app_changed = name != self.current_app_name || bundle_id != self.current_app_bundle_id;
+        let title_changed = !app_changed
+            && match (&self.current_window_title, window_title) {
+                (Some(prev), Some(next)) => prev != next,
+                _ => false,
+            };
+
+        if app_changed || title_changed {
             let fallback_name = if self.current_app_name.is_empty() {
                 name.to_string()
             } else {
@@ -52,11 +73,26 @@ impl LineEditor {
             } else {
                 self.current_app_bundle_id.clone()
             };
-            let flushed = self.flush("app_switch", &fallback_name, &fallback_bid);
+            let reason = if app_changed {
+                "app_switch"
+            } else {
+                "window_switch"
+            };
+            let flushed = self.flush(reason, &fallback_name, &fallback_bid);
             self.current_app_name = name.to_string();
             self.current_app_bundle_id = bundle_id.to_string();
+            self.current_window_title = window_title.map(str::to_string);
+            self.current_context_url = context_url.map(str::to_string);
             flushed
         } else {
+            if self.current_window_title.is_none() {
+                if let Some(t) = window_title {
+                    self.current_window_title = Some(t.to_string());
+                }
+            }
+            if let Some(u) = context_url {
+                self.current_context_url = Some(u.to_string());
+            }
             None
         }
     }
@@ -174,6 +210,8 @@ impl LineEditor {
         let line = FlushedLine {
             app_name,
             app_bundle_id,
+            window_title: self.current_window_title.clone(),
+            context_url: self.current_context_url.clone(),
             reason: reason.to_string(),
             raw: std::mem::take(&mut self.raw_buffer),
             edited: final_edited,

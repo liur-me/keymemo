@@ -1,8 +1,9 @@
 use keymemo_core::{
-    init_vault_with_params, inspect_vault_state, CandidateItem, CandidateParser, CandidateSnapshot,
-    EngineEnvironment, FlushedLine, ImeAdapterRegistry, InputStateMachine, KdfParams, KeyCode,
-    KeyInputEvent, KeyMemoConfig, MemoEntry, OutputSink, PinyinMatcher, RawAxNode, Rect, TimerKind,
-    VaultError, VaultInitState, VaultReader, VaultWriter,
+    init_vault_with_params, inspect_vault_state, sanitize_context_url, CandidateItem,
+    CandidateParser, CandidateSnapshot, EngineEnvironment, Exporter, FlushedLine,
+    ImeAdapterRegistry, InputStateMachine, KdfParams, KeyCode, KeyInputEvent, KeyMemoConfig,
+    MemoEntry, OutputSink, PinyinMatcher, RawAxNode, Rect, TimerKind, VaultError, VaultInitState,
+    VaultReader, VaultWriter,
 };
 use std::collections::HashMap;
 use tempfile::TempDir;
@@ -13,6 +14,8 @@ struct MockEnv {
     is_cjk_ime: bool,
     app_name: String,
     bundle_id: String,
+    window_title: Option<String>,
+    context_url: Option<String>,
     clipboard: Option<String>,
     live_snap: Option<CandidateSnapshot>,
     active_snap: Option<CandidateSnapshot>,
@@ -28,6 +31,8 @@ impl MockEnv {
             is_cjk_ime: true,
             app_name: "WeChat".to_string(),
             bundle_id: "com.tencent.xinWeChat".to_string(),
+            window_title: None,
+            context_url: None,
             clipboard: None,
             live_snap: None,
             active_snap: None,
@@ -83,6 +88,12 @@ impl EngineEnvironment for MockEnv {
     }
     fn frontmost_app_bundle_id(&self) -> String {
         self.bundle_id.clone()
+    }
+    fn frontmost_window_title(&self) -> Option<String> {
+        self.window_title.clone()
+    }
+    fn frontmost_context_url(&self) -> Option<String> {
+        self.context_url.clone()
     }
     fn clipboard_string(&self) -> Option<String> {
         self.clipboard.clone()
@@ -713,6 +724,8 @@ fn noise_filter_drops_browser_single_char_and_empty_noise_but_keeps_real_drafts(
     assert!(is_low_value_noise_line(&FlushedLine {
         app_name: "Google Chrome".into(),
         app_bundle_id: "com.google.Chrome".into(),
+        window_title: None,
+        context_url: None,
         reason: "enter".into(),
         raw: "x".into(),
         edited: "x".into(),
@@ -722,6 +735,8 @@ fn noise_filter_drops_browser_single_char_and_empty_noise_but_keeps_real_drafts(
     assert!(!is_low_value_noise_line(&FlushedLine {
         app_name: "飞书".into(),
         app_bundle_id: "com.electron.lark".into(),
+        window_title: None,
+        context_url: None,
         reason: "enter".into(),
         raw: "1".into(),
         edited: "1".into(),
@@ -731,6 +746,8 @@ fn noise_filter_drops_browser_single_char_and_empty_noise_but_keeps_real_drafts(
     assert!(is_low_value_noise_line(&FlushedLine {
         app_name: "WeChat".into(),
         app_bundle_id: "com.tencent.xinWeChat".into(),
+        window_title: None,
+        context_url: None,
         reason: "enter".into(),
         raw: "[⌘V]".into(),
         edited: "".into(),
@@ -740,6 +757,8 @@ fn noise_filter_drops_browser_single_char_and_empty_noise_but_keeps_real_drafts(
     assert!(!is_low_value_noise_line(&FlushedLine {
         app_name: "WeChat".into(),
         app_bundle_id: "com.tencent.xinWeChat".into(),
+        window_title: None,
+        context_url: None,
         reason: "pause".into(),
         raw: "算了不发了[⌘⌫]".into(),
         edited: "".into(),
@@ -761,5 +780,81 @@ fn config_persists_missing_device_id_once_and_uses_7s_idle_default() {
     // Second load MUST return the exact same persisted device_id
     let c2 = KeyMemoConfig::load_or_default(&cfg_path);
     assert_eq!(c1.device_id, c2.device_id);
+}
+
+#[test]
+fn sanitize_context_url_strips_secrets_and_rejects_local_files() {
+    assert_eq!(
+        sanitize_context_url("https://user:pass@github.com/liur-me/keymemo?token=secret#top").as_deref(),
+        Some("https://github.com/liur-me/keymemo")
+    );
+    assert_eq!(
+        sanitize_context_url("http://localhost:3000/").as_deref(),
+        Some("http://localhost:3000")
+    );
+    assert_eq!(sanitize_context_url("file:///Users/alice/secret.txt"), None);
+    assert_eq!(sanitize_context_url("javascript:alert(1)"), None);
+}
+
+#[test]
+fn state_machine_flushes_on_window_title_switch_and_skips_sensitive_titles() {
+    let mut env = MockEnv::new();
+    env.is_cjk_ime = false;
+    let mut sink = RecordingSink::default();
+    let mut sm = InputStateMachine::new(KeyMemoConfig::default());
+
+    // 1. Type in Chat A
+    env.window_title = Some("Project Alpha".to_string());
+    for ch in "hello".chars() {
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Other(0), ch.to_string()), &mut env, &mut sink);
+    }
+
+    // 2. Switch to Chat B in same app -> automatically flushes Chat A with window_switch!
+    env.window_title = Some("Project Beta".to_string());
+    for ch in "world".chars() {
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Other(0), ch.to_string()), &mut env, &mut sink);
+    }
+    sm.flush_all("manual", &mut env, &mut sink);
+
+    assert_eq!(sink.flushed.len(), 2);
+    assert_eq!(sink.flushed[0].edited, "hello");
+    assert_eq!(sink.flushed[0].window_title.as_deref(), Some("Project Alpha"));
+    assert_eq!(sink.flushed[0].reason, "window_switch");
+    assert_eq!(sink.flushed[1].edited, "world");
+    assert_eq!(sink.flushed[1].window_title.as_deref(), Some("Project Beta"));
+
+    // 3. Sensitive title (Incognito / 无痕) MUST be skipped completely
+    env.window_title = Some("Bank Login - Incognito".to_string());
+    for ch in "secret".chars() {
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Other(0), ch.to_string()), &mut env, &mut sink);
+    }
+    sm.flush_all("manual", &mut env, &mut sink);
+    assert_eq!(sink.flushed.len(), 2);
+}
+
+#[test]
+fn vault_search_and_markdown_export_include_window_title() {
+    let tmp = TempDir::new().unwrap();
+    let vault_dir = tmp.path().join("vault");
+    let (writer, reader) =
+        init_vault_with_params(&vault_dir, "ctx-pw", KdfParams::fast_for_tests()).unwrap();
+
+    let mut e = MemoEntry::new("Google Chrome", "com.google.Chrome", "太贵了", "太贵了", false, "enter")
+        .with_context(
+            Some("杭州东站附近酒店 - 携程".to_string()),
+            Some("https://hotels.example.com/hangzhou?token=abc".to_string()),
+        );
+    e.day_key = "2026-12-24".to_string();
+    writer.append(&e).unwrap();
+
+    // Search by window title finds the short entry!
+    let hits = reader.search("杭州东站", None, 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].edited_text, "太贵了");
+    assert_eq!(hits[0].context_url.as_deref(), Some("https://hotels.example.com/hangzhou"));
+
+    // Markdown export renders App · WindowTitle anchor
+    let md = Exporter::to_markdown("2026-12-24", &hits, false);
+    assert!(md.contains("`[Google Chrome · 杭州东站附近酒店 - 携程]` 太贵了"));
 }
 

@@ -24,7 +24,8 @@ pub use engine::{
 };
 pub use export::Exporter;
 pub use models::{
-    default_excluded_apps, generate_device_id, is_valid_day_key, local_day_key, sanitize_device_id,
-    DaySummary, ExcludedAppRule, KeyMemoConfig, KeyMemoPaths, MemoEntry,
+    default_excluded_apps, default_excluded_title_keywords, generate_device_id, is_valid_day_key,
+    local_day_key, sanitize_context_url, sanitize_device_id, sanitize_window_title, DaySummary,
+    ExcludedAppRule, KeyMemoConfig, KeyMemoPaths, MemoEntry,
 };
 pub use pinyin_match::PinyinMatcher;

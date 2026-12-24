@@ -11,6 +11,7 @@
 static pthread_mutex_t g_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_front_app_name[256] = "Unknown";
 static char g_front_app_bundle[256] = "";
+static _Atomic int32_t g_front_app_pid = 0;
 static char g_input_source_id[256] = "";
 static _Atomic bool g_sleep_flag = false;
 static _Atomic bool g_lock_flag = false;
@@ -20,10 +21,12 @@ static _Atomic uintptr_t g_active_runloop = 0;
 static void km_refresh_frontmost_locked(NSRunningApplication *app) {
     const char *name = app.localizedName ? app.localizedName.UTF8String : "Unknown";
     const char *bid = app.bundleIdentifier ? app.bundleIdentifier.UTF8String : "";
+    int32_t pid = app ? (int32_t)app.processIdentifier : 0;
     pthread_mutex_lock(&g_cache_lock);
     strlcpy(g_front_app_name, name ? name : "Unknown", sizeof(g_front_app_name));
     strlcpy(g_front_app_bundle, bid ? bid : "", sizeof(g_front_app_bundle));
     pthread_mutex_unlock(&g_cache_lock);
+    atomic_store(&g_front_app_pid, pid);
 }
 
 static void km_refresh_tis_on_main(void) {
@@ -146,6 +149,70 @@ void km_macos_get_frontmost_app(char *name_buf, size_t name_cap, char *bid_buf, 
         strlcpy(bid_buf, g_front_app_bundle, bid_cap);
     }
     pthread_mutex_unlock(&g_cache_lock);
+}
+
+void km_macos_get_frontmost_window_context(
+    char *title_buf,
+    size_t title_cap,
+    char *url_buf,
+    size_t url_cap
+) {
+    if (title_buf && title_cap > 0) title_buf[0] = '\0';
+    if (url_buf && url_cap > 0) url_buf[0] = '\0';
+
+    int32_t pid = atomic_load(&g_front_app_pid);
+    if (pid <= 0) return;
+
+    @autoreleasepool {
+        AXUIElementRef appEl = AXUIElementCreateApplication((pid_t)pid);
+        if (!appEl) return;
+
+        CFTypeRef winRef = NULL;
+        AXError err = AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute, &winRef);
+        if (err != kAXErrorSuccess || !winRef) {
+            if (winRef) { CFRelease(winRef); winRef = NULL; }
+            err = AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute, &winRef);
+        }
+        if (err != kAXErrorSuccess || !winRef) {
+            if (winRef) { CFRelease(winRef); winRef = NULL; }
+            CFTypeRef winsRef = NULL;
+            if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess &&
+                winsRef && CFGetTypeID(winsRef) == CFArrayGetTypeID()) {
+                NSArray *wins = (__bridge NSArray *)winsRef;
+                if (wins.count > 0) {
+                    winRef = CFRetain((__bridge CFTypeRef)wins.firstObject);
+                }
+            }
+            if (winsRef) CFRelease(winsRef);
+        }
+        CFRelease(appEl);
+        if (!winRef) return;
+
+        AXUIElementRef winEl = (AXUIElementRef)winRef;
+        if (title_buf && title_cap > 0) {
+            CFTypeRef tRef = NULL;
+            if (AXUIElementCopyAttributeValue(winEl, kAXTitleAttribute, &tRef) == kAXErrorSuccess &&
+                tRef && CFGetTypeID(tRef) == CFStringGetTypeID()) {
+                NSString *t = (__bridge NSString *)tRef;
+                if (t.UTF8String) {
+                    strlcpy(title_buf, t.UTF8String, title_cap);
+                }
+            }
+            if (tRef) CFRelease(tRef);
+        }
+        if (url_buf && url_cap > 0) {
+            CFTypeRef dRef = NULL;
+            if (AXUIElementCopyAttributeValue(winEl, kAXDocumentAttribute, &dRef) == kAXErrorSuccess &&
+                dRef && CFGetTypeID(dRef) == CFStringGetTypeID()) {
+                NSString *d = (__bridge NSString *)dRef;
+                if (d.UTF8String) {
+                    strlcpy(url_buf, d.UTF8String, url_cap);
+                }
+            }
+            if (dRef) CFRelease(dRef);
+        }
+        CFRelease(winRef);
+    }
 }
 
 void km_macos_get_input_source_id(char *buf, size_t cap) {

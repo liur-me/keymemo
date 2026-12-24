@@ -17,7 +17,13 @@ impl Exporter {
             } else {
                 entry.edited_text.as_str()
             };
-            out.push_str(&format!("- **{time}** `[{app}]` {text}\n", app = entry.app_name));
+            let context_label = match entry.window_title.as_deref().map(str::trim) {
+                Some(title) if !title.is_empty() && !title.eq_ignore_ascii_case(&entry.app_name) => {
+                    format!("{} · {}", entry.app_name, title)
+                }
+                _ => entry.app_name.clone(),
+            };
+            out.push_str(&format!("- **{time}** `[{context_label}]` {text}\n"));
             if include_raw && entry.had_edits && entry.raw_text != entry.edited_text {
                 out.push_str(&format!("  - 原始敲击: `{}`\n", entry.raw_text));
             }

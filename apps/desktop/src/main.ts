@@ -85,6 +85,50 @@ let dark = media.matches;
 let sizeIdx = loadNum("km.size", 1);
 let songFont = localStorage.getItem("km.song") === "1";
 let showDraft = localStorage.getItem("km.draft") === "1";
+let hideNoise = localStorage.getItem("km.hideNoise") !== "0";
+
+const BROWSER_NAMES = new Set([
+  "google chrome",
+  "safari",
+  "arc",
+  "firefox",
+  "microsoft edge",
+  "brave browser",
+  "orion",
+  "dia",
+  "zen",
+]);
+
+function isLegacyNoiseEntry(e: MemoEntry): boolean {
+  const trimmed = e.editedText.trim();
+  if (!trimmed) {
+    const stripped = (e.rawText || "")
+      .replaceAll("[⌘V]", "")
+      .replaceAll("[⌘Z]", "")
+      .replaceAll("[⌘⇧Z]", "")
+      .replaceAll("[⌘X]", "")
+      .replaceAll("[⌘⌫]", "")
+      .replaceAll("[⌥⌫]", "")
+      .replaceAll("[⌦]", "")
+      .replaceAll("⌫", "")
+      .replace(/\s+/g, "");
+    return stripped.length < 4;
+  }
+  if (BROWSER_NAMES.has(e.appName.toLowerCase()) && trimmed.length === 1 && trimmed.charCodeAt(0) < 128) {
+    return true;
+  }
+  return false;
+}
+
+function formatContextTitle(e: MemoEntry): string | null {
+  const raw = e.windowTitle?.trim();
+  if (!raw || raw.toLowerCase() === e.appName.toLowerCase()) return null;
+  const cleaned = raw
+    .replace(/\s+[-—]\s+(Google Chrome|Safari|Arc|Mozilla Firefox|Microsoft Edge|Brave)$/i, "")
+    .trim();
+  if (!cleaned || cleaned.toLowerCase() === e.appName.toLowerCase()) return null;
+  return cleaned;
+}
 
 let overview: AppOverview | null = null;
 let days: DaySummary[] = [];
@@ -444,7 +488,7 @@ function renderDayText(): void {
   const textEl = $("#text");
   if (!textEl) return;
   const list = dayEntries
-    .filter((e) => activeSource === "全部" || e.appName === activeSource)
+    .filter((e) => (activeSource === "全部" || e.appName === activeSource) && (!hideNoise || !isLegacyNoiseEntry(e)))
     .slice()
     .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
   const periods: [string, string, number, number][] = [
@@ -462,12 +506,22 @@ function renderDayText(): void {
       });
       if (!rows.length) return "";
       return `<section><h2>${icon(sym, 19)}${name}</h2>${rows
-        .map((e) => {
+        .map((e, idx) => {
+          const prev = idx > 0 ? rows[idx - 1] : null;
+          const ctxTitle = formatContextTitle(e);
+          const prevCtxTitle = prev ? formatContextTitle(prev) : null;
+          const isCont =
+            prev !== null &&
+            prev.appName === e.appName &&
+            prevCtxTitle === ctxTitle &&
+            Math.abs(new Date(prev.timestamp).getTime() - new Date(e.timestamp).getTime()) <= 20000;
           const text = e.editedText.trim() ? esc(e.editedText) : "<span style='color:var(--dim)'>(已清空)</span>";
           const hasDraft = e.hadEdits && e.rawText && e.rawText !== e.editedText;
-          return `<article id="row-${esc(e.id)}">
+          const ctxTooltip = [ctxTitle, e.contextUrl].filter(Boolean).join(" · ");
+          return `<article id="row-${esc(e.id)}"${isCont ? ' class="cont"' : ""}>
             <div class="meta"><time>${localHM(e.timestamp)}</time><span title="${esc(e.appName)}">${esc(e.appName)}</span></div>
             <div class="body">
+              ${ctxTitle && !isCont ? `<div class="ctx-line" title="${esc(ctxTooltip)}">${esc(ctxTitle)}</div>` : ""}
               <p>${text}</p>
               ${
                 hasDraft
@@ -588,7 +642,7 @@ async function openSearchModal(): Promise<void> {
   searchAppFilter = "全部";
   popup(
     "查找手记",
-    `<div class="query">${icon("search", 20)}<input id="q-input" type="search" placeholder="搜索所有日期的原话或应用" aria-label="搜索所有日期" autocomplete="off"></div>
+    `<div class="query">${icon("search", 20)}<input id="q-input" type="search" placeholder="搜索原话、窗口标题或应用" aria-label="搜索所有日期" autocomplete="off"></div>
      <div id="by"></div>
      <div id="matches"></div>`,
     "search"
@@ -635,12 +689,16 @@ async function runSearch(): Promise<void> {
         lastDay = e.dayKey;
         const preview = e.editedText.trim() || e.rawText;
         const hitText = qLower ? highlight(preview) : esc(preview);
+        const ctxTitle = formatContextTitle(e);
+        const ctxHtml = ctxTitle
+          ? `<span class="match-ctx">${esc(e.appName)} · ${qLower ? highlight(ctxTitle) : esc(ctxTitle)}</span>`
+          : "";
         return (
           heading +
           btn(
             `jump:${e.dayKey}:${e.id}`,
             `前往 ${e.dayKey}`,
-            `<time>${localHM(e.timestamp)}</time><span>${hitText}</span>${icon("next", 14)}`,
+            `<time>${localHM(e.timestamp)}</time><span>${ctxHtml}${hitText}</span>${icon("next", 14)}`,
             "match"
           )
         );
@@ -676,6 +734,13 @@ function openPreferencesModal(): void {
       `toggle ${showDraft ? "on" : ""}`,
       `role="switch" aria-checked="${showDraft}"`
     )}</div>
+    <div class="pref">隐藏极短噪音${btn(
+      "hide-noise",
+      "隐藏极短噪音",
+      "<i></i>",
+      `toggle ${hideNoise ? "on" : ""}`,
+      `role="switch" aria-checked="${hideNoise}"`
+    )}</div>
     ${btn(
       "toggle-pause",
       isPaused ? "恢复后台记录" : "暂停后台记录",
@@ -702,6 +767,12 @@ function openPrivacySheet(): void {
     .map(
       (r) =>
         `<span class="chip">${esc(r.name)}${btn("rm-rule:" + encodeURIComponent(r.id), "移除", "×")}</span>`
+    )
+    .join("");
+  const titleKwChips = (cfg.excludedTitleKeywords ?? [])
+    .map(
+      (kw) =>
+        `<span class="chip">${esc(kw)}${btn("rm-title-kw:" + encodeURIComponent(kw), "移除", "×")}</span>`
     )
     .join("");
 
@@ -736,6 +807,15 @@ function openPrivacySheet(): void {
          ${btn("add-rule", "添加", "添加")}
        </div>
        <div class="chips">${chips}</div>
+     </div>
+     <div class="block-section" style="margin-top:12px">
+       <h3>敏感窗口标题屏蔽</h3>
+       <p class="hint" style="margin-bottom:6px">窗口标题包含以下关键词时自动跳过（如无痕浏览、收银台、2FA）。</p>
+       <div class="rule-add">
+         <input id="new-title-kw-input" placeholder="添加窗口标题关键词" />
+         ${btn("add-title-kw", "添加", "添加")}
+       </div>
+       <div class="chips">${titleKwChips}</div>
      </div>
      <div class="block-section" style="margin-top:12px">
        <h3>本地档案与 AI 读取</h3>
@@ -1051,6 +1131,12 @@ document.addEventListener("click", async (e) => {
       });
       openPreferencesModal();
       break;
+    case "hide-noise":
+      hideNoise = !hideNoise;
+      localStorage.setItem("km.hideNoise", hideNoise ? "1" : "0");
+      if (view === "read") renderDayText();
+      openPreferencesModal();
+      break;
     case "toggle-pause":
       if (!overview) return;
       overview = await api.setPaused(!overview.isPaused);
@@ -1081,6 +1167,23 @@ document.addEventListener("click", async (e) => {
       if (!overview) return;
       const id = decodeURIComponent(val);
       await patchConfig({ excludedApps: overview.config.excludedApps.filter((r) => r.id !== id) });
+      break;
+    }
+    case "add-title-kw": {
+      if (!overview) return;
+      const input = $("#new-title-kw-input") as HTMLInputElement | null;
+      const kw = input?.value.trim() ?? "";
+      if (!kw) return;
+      const existing = overview.config.excludedTitleKeywords ?? [];
+      if (existing.some((k) => k.toLowerCase() === kw.toLowerCase())) return;
+      await patchConfig({ excludedTitleKeywords: [...existing, kw] });
+      break;
+    }
+    case "rm-title-kw": {
+      if (!overview) return;
+      const target = decodeURIComponent(val);
+      const existing = overview.config.excludedTitleKeywords ?? [];
+      await patchConfig({ excludedTitleKeywords: existing.filter((k) => k !== target) });
       break;
     }
     case "open-perm":

@@ -7,8 +7,8 @@ use crate::editor::{is_low_value_noise_line, FlushedLine};
 use crate::engine::{
     EngineEnvironment, InputStateMachine, KeyCode, KeyInputEvent, OutputSink, TimerKind,
 };
-use crate::models::{KeyMemoConfig, MemoEntry};
-use std::cell::Cell;
+use crate::models::{sanitize_context_url, sanitize_window_title, KeyMemoConfig, MemoEntry};
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_void};
@@ -58,6 +58,12 @@ extern "C" {
         name_cap: usize,
         bid_buf: *mut c_char,
         bid_cap: usize,
+    );
+    fn km_macos_get_frontmost_window_context(
+        title_buf: *mut c_char,
+        title_cap: usize,
+        url_buf: *mut c_char,
+        url_cap: usize,
     );
     fn km_macos_get_input_source_id(buf: *mut c_char, cap: usize);
     fn km_macos_get_pid_for_bundle(bundle_id: *const c_char) -> i32;
@@ -164,6 +170,14 @@ fn pid_for_bundle(bundle_id: &str) -> i32 {
     unsafe { km_macos_get_pid_for_bundle(c.as_ptr()) }
 }
 
+#[derive(Default)]
+struct WindowContextCache {
+    fetched_at: f64,
+    app_bundle_id: String,
+    window_title: Option<String>,
+    context_url: Option<String>,
+}
+
 struct MacLiveEnv {
     start_instant: Instant,
     session_ptr: *mut c_void,
@@ -175,6 +189,8 @@ struct MacLiveEnv {
     timers: HashMap<InternalTimer, f64>,
     /// Short 80ms cache for `AXFocusedUIElement == AXSecureTextField` fallback check.
     focused_secure_cache: Cell<(f64, bool)>,
+    /// Short 150ms cache for focused window title & sanitized URL (invalidated on app switch / click).
+    window_ctx_cache: RefCell<WindowContextCache>,
 }
 
 impl MacLiveEnv {
@@ -189,7 +205,48 @@ impl MacLiveEnv {
             last_notify_refresh: 0.0,
             timers: HashMap::new(),
             focused_secure_cache: Cell::new((-1.0, false)),
+            window_ctx_cache: RefCell::new(WindowContextCache {
+                fetched_at: -1.0,
+                ..Default::default()
+            }),
         }
+    }
+
+    fn invalidate_window_context_cache(&self) {
+        self.window_ctx_cache.borrow_mut().fetched_at = -1.0;
+    }
+
+    fn resolve_window_context(&self) -> (Option<String>, Option<String>) {
+        let now = self.now_secs();
+        let bid = self.frontmost_app_bundle_id();
+        {
+            let cache = self.window_ctx_cache.borrow();
+            if cache.fetched_at >= 0.0 && now - cache.fetched_at < 0.15 && cache.app_bundle_id == bid {
+                return (cache.window_title.clone(), cache.context_url.clone());
+            }
+        }
+        let mut title_buf = [0 as c_char; 512];
+        let mut url_buf = [0 as c_char; 1024];
+        unsafe {
+            km_macos_get_frontmost_window_context(
+                title_buf.as_mut_ptr(),
+                title_buf.len(),
+                url_buf.as_mut_ptr(),
+                url_buf.len(),
+            );
+        }
+        let raw_title = cstr_to_string(title_buf.as_ptr());
+        let raw_url = cstr_to_string(url_buf.as_ptr());
+        let window_title = sanitize_window_title(&raw_title);
+        let context_url = sanitize_context_url(&raw_url);
+        {
+            let mut cache = self.window_ctx_cache.borrow_mut();
+            cache.fetched_at = now;
+            cache.app_bundle_id = bid;
+            cache.window_title = window_title.clone();
+            cache.context_url = context_url.clone();
+        }
+        (window_title, context_url)
     }
 
     fn now_secs(&self) -> f64 {
@@ -332,6 +389,14 @@ impl EngineEnvironment for MacLiveEnv {
         }
     }
 
+    fn frontmost_window_title(&self) -> Option<String> {
+        self.resolve_window_context().0
+    }
+
+    fn frontmost_context_url(&self) -> Option<String> {
+        self.resolve_window_context().1
+    }
+
     fn clipboard_string(&self) -> Option<String> {
         let mut buf = vec![0 as c_char; 16384];
         let len = unsafe { km_macos_get_clipboard_string(buf.as_mut_ptr(), buf.len()) };
@@ -431,7 +496,8 @@ impl OutputSink for LiveSink {
             line.raw,
             line.had_edits,
             line.reason,
-        );
+        )
+        .with_context(line.window_title, line.context_url);
         (self.callbacks.on_entry)(entry);
     }
 
@@ -500,8 +566,9 @@ extern "C" fn on_mouse_down_trampoline(ctx: *mut c_void, x: f64, y: f64) {
         return;
     }
     let rt = unsafe { &mut *(ctx as *mut ThreadRuntime) };
-    // Reset focused secure field cache immediately on mouse click (user may have clicked a password box)
+    // Reset focused secure field & window context caches on click (user may have switched chat/tab/password field)
     rt.env.focused_secure_cache.set((-1.0, false));
+    rt.env.invalidate_window_context_cache();
     rt.sm
         .handle_mouse_down(Point { x, y }, &mut rt.env, &mut rt.sink);
 }

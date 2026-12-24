@@ -446,11 +446,17 @@ fn main() -> Result<()> {
                 println!("未找到匹配记录。");
             } else {
                 for e in entries {
+                    let ctx = match e.window_title.as_deref().map(str::trim) {
+                        Some(t) if !t.is_empty() && !t.eq_ignore_ascii_case(&e.app_name) => {
+                            format!("{} · {}", e.app_name, t)
+                        }
+                        _ => e.app_name.clone(),
+                    };
                     println!(
                         "{} {} [{}] {}",
                         e.day_key,
                         e.local_time_hms(),
-                        e.app_name,
+                        ctx,
                         e.edited_text
                     );
                 }
