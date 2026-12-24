@@ -186,3 +186,60 @@ impl LineEditor {
         Some(line)
     }
 }
+
+fn is_browser_app(app_name: &str, bundle_id: &str) -> bool {
+    let bid = bundle_id.to_ascii_lowercase();
+    if matches!(
+        bid.as_str(),
+        "com.google.chrome"
+            | "com.apple.safari"
+            | "company.thebrowser.browser"
+            | "company.thebrowser.dia"
+            | "org.mozilla.firefox"
+            | "com.microsoft.edgemac"
+            | "com.brave.browser"
+            | "com.kagi.kagimacos"
+            | "app.zen-browser.zen"
+    ) {
+        return true;
+    }
+    let name = app_name.to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "google chrome" | "safari" | "arc" | "firefox" | "microsoft edge" | "brave browser" | "orion" | "dia" | "zen"
+    )
+}
+
+/// Filters out low-signal noise lines before persisting to the vault:
+/// 1. Empty final text with fewer than 4 real drafted characters (e.g. paste-only `[⌘V]`,
+///    stray backspaces `⌫`, or undo `[⌘Z]`), while still preserving meaningful unsent drafts.
+/// 2. Single ASCII character submits in web browsers (e.g. address-bar autocomplete launches
+///    like `x` -> `x.com` or single-key page shortcuts like `l`, `v`).
+pub fn is_low_value_noise_line(line: &FlushedLine) -> bool {
+    let trimmed = line.edited.trim();
+    if trimmed.is_empty() {
+        let stripped = line
+            .raw
+            .replace("[⌘V]", "")
+            .replace("[⌘Z]", "")
+            .replace("[⌘⇧Z]", "")
+            .replace("[⌘X]", "")
+            .replace("[⌘⌫]", "")
+            .replace("[⌥⌫]", "")
+            .replace("[⌦]", "")
+            .replace('⌫', "");
+        let meaningful_chars = stripped.chars().filter(|c| !c.is_whitespace()).count();
+        return meaningful_chars < 4;
+    }
+
+    if is_browser_app(&line.app_name, &line.app_bundle_id) {
+        let mut chars = trimmed.chars();
+        if let (Some(only), None) = (chars.next(), chars.next()) {
+            if only.is_ascii() {
+                return true;
+            }
+        }
+    }
+
+    false
+}

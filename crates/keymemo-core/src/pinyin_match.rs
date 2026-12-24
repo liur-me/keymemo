@@ -59,7 +59,9 @@ impl PinyinMatcher {
         }
         let groups = Self::syllable_groups(candidate_text);
         if groups.is_empty() {
-            return true;
+            // Pure emoji / kaomoji / symbol candidates (e.g. "✅", "👀", "(ο´･д･)??") have no
+            // phonetic syllables and MUST NOT falsely satisfy pinyin coverage checks.
+            return false;
         }
 
         let n = raw.len();

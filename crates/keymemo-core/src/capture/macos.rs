@@ -3,7 +3,7 @@ use crate::capture::{
     CaptureBackend, CaptureCallbacks, CaptureStatus, ImeAdapterRegistry, ImeCandidateAdapter,
     PermissionState,
 };
-use crate::editor::FlushedLine;
+use crate::editor::{is_low_value_noise_line, FlushedLine};
 use crate::engine::{
     EngineEnvironment, InputStateMachine, KeyCode, KeyInputEvent, OutputSink, TimerKind,
 };
@@ -421,7 +421,7 @@ struct LiveSink {
 
 impl OutputSink for LiveSink {
     fn on_line_flushed(&mut self, line: FlushedLine) {
-        if line.edited.trim().is_empty() && line.raw.trim().is_empty() {
+        if is_low_value_noise_line(&line) {
             return;
         }
         let entry = MemoEntry::new(

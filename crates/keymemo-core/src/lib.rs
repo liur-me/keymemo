@@ -17,7 +17,7 @@ pub use crypto::{
     list_day_keys_in_dir, matches_search, summarize_day, KdfParams, VaultError, VaultInitState,
     VaultMeta, VaultReader, VaultWriter, VAULT_FILE_EXT, VAULT_META_FILE,
 };
-pub use editor::{FlushedLine, LineEditor};
+pub use editor::{is_low_value_noise_line, FlushedLine, LineEditor};
 pub use engine::{
     is_self_app, EngineEnvironment, EngineStats, InputStateMachine, KeyCode, KeyInputEvent,
     OutputSink, TimerKind,

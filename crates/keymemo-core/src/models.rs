@@ -140,7 +140,7 @@ pub struct KeyMemoConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_vault_dir: Option<String>,
     /// Anonymous random 8-hex shard ID per device so multi-device cloud sync never conflicts.
-    #[serde(default = "generate_device_id")]
+    #[serde(default)]
     pub device_id: String,
 }
 
@@ -149,7 +149,7 @@ fn default_true() -> bool {
 }
 
 fn default_idle_flush_secs() -> f64 {
-    3.0
+    7.0
 }
 
 fn default_auto_lock_minutes() -> u32 {
@@ -211,15 +211,23 @@ impl KeyMemoConfig {
     }
 
     pub fn load_or_default(path: &Path) -> Self {
-        let mut loaded: Self = std::fs::read_to_string(path)
+        let loaded = std::fs::read_to_string(path)
             .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default();
-        if loaded.device_id.trim().is_empty() {
-            loaded.device_id = generate_device_id();
-            let _ = loaded.save(path);
+            .and_then(|s| serde_json::from_str::<Self>(&s).ok());
+        match loaded {
+            Some(mut cfg) => {
+                if cfg.device_id.trim().is_empty() {
+                    cfg.device_id = generate_device_id();
+                    let _ = cfg.save(path);
+                }
+                cfg
+            }
+            None => {
+                let cfg = Self::default();
+                let _ = cfg.save(path);
+                cfg
+            }
         }
-        loaded
     }
 
     pub fn save(&self, path: &Path) -> std::io::Result<()> {

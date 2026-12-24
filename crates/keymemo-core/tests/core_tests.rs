@@ -683,3 +683,83 @@ fn state_machine_converts_cn_comma_after_english_word_in_cjk_ime() {
     assert_eq!(sink.flushed.last().unwrap().edited, "MIT，3.14");
 }
 
+#[test]
+fn pinyin_matcher_never_picks_emoji_or_kaomoji_candidates() {
+    assert!(!PinyinMatcher::covers("✅", "dui"));
+    assert!(!PinyinMatcher::covers("👀", "kankan"));
+    assert!(!PinyinMatcher::covers("🔍", "cha"));
+    assert!(!PinyinMatcher::covers("(ο´･д･)??", "zenme"));
+    // Mixed Hanzi + emoji with valid syllables still covers its pinyin
+    assert!(PinyinMatcher::covers("笑死😯", "xiaosi"));
+
+    // During rollover recovery, an emoji at slot 2 MUST NOT hijack the Chinese word!
+    let snap = make_snap(&["都", "✅", "对"], 100.0);
+    let recovered = PinyinMatcher::recover_from_history("都", "dui", &[snap]);
+    assert_eq!(recovered.as_deref(), Some("对"));
+
+    // If only an emoji is at slot 2 with no matching Hanzi, return None rather than picking the emoji
+    let snap_only_emoji = make_snap(&["怎", "(ο´･д･)??"], 100.0);
+    assert_eq!(
+        PinyinMatcher::recover_from_history("怎", "zenme", &[snap_only_emoji]),
+        None
+    );
+}
+
+#[test]
+fn noise_filter_drops_browser_single_char_and_empty_noise_but_keeps_real_drafts() {
+    use keymemo_core::is_low_value_noise_line;
+
+    // Chrome single ASCII char launch -> noise
+    assert!(is_low_value_noise_line(&FlushedLine {
+        app_name: "Google Chrome".into(),
+        app_bundle_id: "com.google.Chrome".into(),
+        reason: "enter".into(),
+        raw: "x".into(),
+        edited: "x".into(),
+        had_edits: false,
+    }));
+    // Chat app single-char reply -> KEEP
+    assert!(!is_low_value_noise_line(&FlushedLine {
+        app_name: "飞书".into(),
+        app_bundle_id: "com.electron.lark".into(),
+        reason: "enter".into(),
+        raw: "1".into(),
+        edited: "1".into(),
+        had_edits: false,
+    }));
+    // Paste-only empty editedText -> noise
+    assert!(is_low_value_noise_line(&FlushedLine {
+        app_name: "WeChat".into(),
+        app_bundle_id: "com.tencent.xinWeChat".into(),
+        reason: "enter".into(),
+        raw: "[⌘V]".into(),
+        edited: "".into(),
+        had_edits: true,
+    }));
+    // Meaningful deleted draft (>=4 chars) -> KEEP
+    assert!(!is_low_value_noise_line(&FlushedLine {
+        app_name: "WeChat".into(),
+        app_bundle_id: "com.tencent.xinWeChat".into(),
+        reason: "pause".into(),
+        raw: "算了不发了[⌘⌫]".into(),
+        edited: "".into(),
+        had_edits: true,
+    }));
+}
+
+#[test]
+fn config_persists_missing_device_id_once_and_uses_7s_idle_default() {
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.json");
+
+    // Simulate legacy config.json without deviceId
+    std::fs::write(&cfg_path, r#"{"includePasteContent":false}"#).unwrap();
+    let c1 = KeyMemoConfig::load_or_default(&cfg_path);
+    assert_eq!(c1.device_id.len(), 8);
+    assert!((c1.idle_flush_secs - 7.0).abs() < 1e-6);
+
+    // Second load MUST return the exact same persisted device_id
+    let c2 = KeyMemoConfig::load_or_default(&cfg_path);
+    assert_eq!(c1.device_id, c2.device_id);
+}
+
