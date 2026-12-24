@@ -1,9 +1,11 @@
 mod state;
 
 use keymemo_core::{
-    init_vault_with_device, inspect_vault_state, CaptureStatus, DaySummary, Exporter, KdfParams,
-    KeyMemoConfig, KeyMemoPaths, MemoEntry, VaultInitState, VaultReader,
+    init_vault_with_device, inspect_vault_state, CaptureStatus, DaySummary, DigestPeriod,
+    DigestRecord, Exporter, KdfParams, KeyMemoConfig, KeyMemoPaths, MemoEntry, VaultInitState,
+    VaultReader,
 };
+use std::str::FromStr;
 use state::{AppOverview, AppState, UnlockedSession};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -331,6 +333,87 @@ fn export_day_cmd(
 }
 
 #[tauri::command]
+fn list_digests_cmd(
+    state: State<'_, Arc<AppState>>,
+    period: Option<String>,
+) -> Result<Vec<DigestRecord>, String> {
+    state.touch_activity();
+    let parsed = match period.as_deref() {
+        Some(s) if !s.trim().is_empty() => {
+            Some(DigestPeriod::from_str(s).map_err(|e| e.to_string())?)
+        }
+        _ => None,
+    };
+    let mut guard = state.session.lock().unwrap();
+    let session = guard
+        .as_mut()
+        .ok_or_else(|| "档案已锁定，请先输入主密码解锁".to_string())?;
+    session.list_digests(parsed)
+}
+
+#[tauri::command]
+fn get_digest_cmd(
+    state: State<'_, Arc<AppState>>,
+    period: String,
+    period_key: String,
+) -> Result<Option<DigestRecord>, String> {
+    state.touch_activity();
+    let p = DigestPeriod::from_str(&period).map_err(|e| e.to_string())?;
+    let mut guard = state.session.lock().unwrap();
+    let session = guard
+        .as_mut()
+        .ok_or_else(|| "档案已锁定，请先输入主密码解锁".to_string())?;
+    session.get_digest(p, &period_key)
+}
+
+#[tauri::command]
+fn save_digest_cmd(
+    state: State<'_, Arc<AppState>>,
+    period: String,
+    period_key: String,
+    title: String,
+    content: String,
+    tags: Vec<String>,
+) -> Result<DigestRecord, String> {
+    state.touch_activity();
+    let p = DigestPeriod::from_str(&period).map_err(|e| e.to_string())?;
+    let mut guard = state.session.lock().unwrap();
+    let session = guard
+        .as_mut()
+        .ok_or_else(|| "档案已锁定，请先输入主密码解锁".to_string())?;
+    session.save_digest(p, period_key, title, content, tags, Some("manual".to_string()))
+}
+
+#[tauri::command]
+fn delete_digest_cmd(
+    state: State<'_, Arc<AppState>>,
+    period: String,
+    period_key: String,
+) -> Result<bool, String> {
+    state.touch_activity();
+    let p = DigestPeriod::from_str(&period).map_err(|e| e.to_string())?;
+    let mut guard = state.session.lock().unwrap();
+    let session = guard
+        .as_mut()
+        .ok_or_else(|| "档案已锁定，请先输入主密码解锁".to_string())?;
+    session.delete_digest(p, &period_key)
+}
+
+#[tauri::command]
+fn search_digests_cmd(
+    state: State<'_, Arc<AppState>>,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<DigestRecord>, String> {
+    state.touch_activity();
+    let mut guard = state.session.lock().unwrap();
+    let session = guard
+        .as_mut()
+        .ok_or_else(|| "档案已锁定，请先输入主密码解锁".to_string())?;
+    session.search_digests(&query, limit.unwrap_or(50))
+}
+
+#[tauri::command]
 fn set_paused_cmd(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -529,12 +612,27 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
+        .on_window_event(|window, event| match event {
             // Closing the window locks & zeroizes the vault and keeps silent tray capture running!
-            if let WindowEvent::CloseRequested { api, .. } = event {
+            WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
                 hide_and_lock_main_window(window.app_handle());
             }
+            // Hot-reload digests saved externally via CLI whenever the unlocked window regains focus
+            WindowEvent::Focused(true) => {
+                let st = window.app_handle().state::<Arc<AppState>>();
+                let changed = {
+                    let mut guard = st.session.lock().unwrap();
+                    guard
+                        .as_mut()
+                        .and_then(|s| s.refresh_digests_if_changed().ok())
+                        .unwrap_or(false)
+                };
+                if changed {
+                    let _ = window.app_handle().emit("keymemo://digests-changed", ());
+                }
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_overview,
@@ -548,6 +646,11 @@ pub fn run() {
             delete_entry_cmd,
             delete_day_cmd,
             export_day_cmd,
+            list_digests_cmd,
+            get_digest_cmd,
+            save_digest_cmd,
+            delete_digest_cmd,
+            search_digests_cmd,
             set_paused_cmd,
             update_config_cmd,
             retry_capture_cmd,

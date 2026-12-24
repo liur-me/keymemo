@@ -40,6 +40,10 @@ pub enum VaultError {
     InvalidMeta(String),
     #[error("无效的日期格式: {0}")]
     InvalidDayKey(String),
+    #[error("无效的整理周期或标识: {0}")]
+    InvalidPeriodKey(String),
+    #[error("整理正文不能为空")]
+    EmptyDigestContent,
     #[error("加密失败")]
     CryptoFailure,
     #[error("IO 错误: {0}")]
@@ -192,16 +196,19 @@ pub fn inspect_vault_state(vault_dir: &Path) -> VaultInitState {
 }
 
 fn has_existing_kmv2_files(vault_dir: &Path) -> bool {
-    let Ok(entries) = fs::read_dir(vault_dir) else {
-        return false;
+    let dir_has_kmv2 = |dir: &Path| -> bool {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return false;
+        };
+        entries.flatten().any(|e| {
+            e.path()
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|ext| ext == VAULT_FILE_EXT)
+                .unwrap_or(false)
+        })
     };
-    entries.flatten().any(|e| {
-        e.path()
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(|ext| ext == VAULT_FILE_EXT)
-            .unwrap_or(false)
-    })
+    dir_has_kmv2(vault_dir) || dir_has_kmv2(&vault_dir.join(crate::digest::DIGESTS_SUBDIR))
 }
 
 /// Extracts `YYYY-MM-DD` from either legacy `YYYY-MM-DD.kmv2` or device-sharded
@@ -355,6 +362,10 @@ impl VaultWriter {
         self.public_key.to_bytes()
     }
 
+    pub(crate) fn public_key(&self) -> &PublicKey {
+        &self.public_key
+    }
+
     /// Encrypts one entry using an ephemeral X25519 keypair + HKDF-SHA256 + XChaCha20-Poly1305
     /// and appends it under an exclusive file lock to `vault/YYYY-MM-DD.<device_id>.kmv2`.
     pub fn append(&self, entry: &MemoEntry) -> Result<(), VaultError> {
@@ -404,6 +415,18 @@ impl VaultReader {
 
     pub fn vault_dir(&self) -> &Path {
         &self.vault_dir
+    }
+
+    pub fn device_id(&self) -> &str {
+        &self.device_id
+    }
+
+    pub(crate) fn public_key(&self) -> &PublicKey {
+        &self.public_key
+    }
+
+    pub(crate) fn static_secret(&self) -> StaticSecret {
+        StaticSecret::from(*self.secret_key_bytes)
     }
 
     pub fn writer(&self) -> VaultWriter {
@@ -703,12 +726,22 @@ fn append_sealed_record(
     ensure_private_dir(vault_dir)?;
     let sealed_line = seal_entry(public_key, day_key, plaintext)?;
     let file_path = device_shard_path(vault_dir, day_key, device_id);
+    append_sealed_line_to_path(&file_path, &sealed_line)
+}
+
+pub(crate) fn append_sealed_line_to_path(
+    file_path: &Path,
+    sealed_line: &str,
+) -> Result<(), VaultError> {
+    if let Some(parent) = file_path.parent() {
+        ensure_private_dir(parent)?;
+    }
     let mut file = OpenOptions::new()
         .create(true)
         .read(true)
         .append(true)
-        .open(&file_path)?;
-    set_file_mode_0600(&file_path);
+        .open(file_path)?;
+    set_file_mode_0600(file_path);
     file.lock()?;
     let write_res = (|| -> std::io::Result<()> {
         file.write_all(sealed_line.as_bytes())?;
@@ -840,6 +873,15 @@ fn seal_entry(
     day_key: &str,
     plaintext: &[u8],
 ) -> Result<String, VaultError> {
+    let aad = entry_aad(day_key);
+    seal_with_aad(vault_pub, &aad, plaintext)
+}
+
+pub(crate) fn seal_with_aad(
+    vault_pub: &PublicKey,
+    aad: &[u8],
+    plaintext: &[u8],
+) -> Result<String, VaultError> {
     let eph_sk = EphemeralSecret::random_from_rng(OsRng);
     let eph_pk = PublicKey::from(&eph_sk);
     let shared = Zeroizing::new(eph_sk.diffie_hellman(vault_pub).to_bytes());
@@ -849,13 +891,12 @@ fn seal_entry(
     OsRng.fill_bytes(&mut nonce);
 
     let cipher = XChaCha20Poly1305::new((&*entry_key).into());
-    let aad = entry_aad(day_key);
     let ct = cipher
         .encrypt(
             XNonce::from_slice(&nonce),
             Payload {
                 msg: plaintext,
-                aad: &aad,
+                aad,
             },
         )
         .map_err(|_| VaultError::CryptoFailure)?;
@@ -872,6 +913,16 @@ fn open_entry(
     vault_sk: &StaticSecret,
     vault_pub: &PublicKey,
     day_key: &str,
+    line: &str,
+) -> Result<Zeroizing<Vec<u8>>, VaultError> {
+    let aad = entry_aad(day_key);
+    open_with_aad(vault_sk, vault_pub, &aad, line)
+}
+
+pub(crate) fn open_with_aad(
+    vault_sk: &StaticSecret,
+    vault_pub: &PublicKey,
+    aad: &[u8],
     line: &str,
 ) -> Result<Zeroizing<Vec<u8>>, VaultError> {
     let payload_b64 = line
@@ -894,14 +945,10 @@ fn open_entry(
     let entry_key = derive_entry_key(&shared, &eph_pub_bytes, &vault_pub.to_bytes())?;
 
     let cipher = XChaCha20Poly1305::new((&*entry_key).into());
-    let aad = entry_aad(day_key);
     let plain = cipher
         .decrypt(
             XNonce::from_slice(nonce),
-            Payload {
-                msg: ct,
-                aad: &aad,
-            },
+            Payload { msg: ct, aad },
         )
         .map_err(|_| VaultError::CryptoFailure)?;
     Ok(Zeroizing::new(plain))

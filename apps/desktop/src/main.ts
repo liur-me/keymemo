@@ -1,6 +1,7 @@
 import "./styles.css";
-import { api, type AppOverview, type DaySummary, type MemoEntry } from "./api";
+import { api, type AppOverview, type DaySummary, type DigestPeriod, type DigestRecord, type MemoEntry } from "./api";
 import { paintLake } from "./lake";
+import { renderSafeMarkdown } from "./markdown";
 
 const paths: Record<string, string> = {
   book: "M12 6Q7 2 2 5v14q5-3 10 0 5-3 10 0V5q-5-3-10 1v13",
@@ -35,6 +36,8 @@ const paths: Record<string, string> = {
     "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
   pause: "M7 5h3v14H7zM14 5h3v14h-3z",
   play: "M6 4l14 8-14 8V4z",
+  layers: "M12 3 2 8l10 5 10-5-10-5ZM2 13l10 5 10-5M2 18l10 5 10-5",
+  edit: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5Z",
 };
 
 const icon = (name: string, width = 18) =>
@@ -137,14 +140,30 @@ let selectedDayKey = todayKey();
 let calendarYear = new Date().getFullYear();
 let calendarMonth = new Date().getMonth() + 1;
 let dayEntries: MemoEntry[] = [];
+let allDigests: DigestRecord[] = [];
+let activeDigestPeriod: DigestPeriod = "day";
+let dayDigestCollapsed = false;
 let activeSource = "全部";
-let view: "read" | "month" = "read";
+let view: "read" | "month" | "digest" = "read";
 let setupAutostart = true;
 let busy = false;
 
 let searchQuery = "";
 let searchAppFilter = "全部";
 let searchItems: MemoEntry[] = [];
+let searchDigestItems: DigestRecord[] = [];
+
+const DIGEST_PERIOD_META: { id: DigestPeriod; label: string; unit: string }[] = [
+  { id: "day", label: "日整理", unit: "日" },
+  { id: "week", label: "周整理", unit: "周" },
+  { id: "month", label: "月整理", unit: "月" },
+  { id: "year", label: "年整理", unit: "年" },
+];
+
+function digestCliSample(): string {
+  const d = todayKey();
+  return `keymemo digest pending --json\nkeymemo digest sources day ${d}\ncat summary.md | keymemo digest save day ${d} --title "今日手记"`;
+}
 let searchTimer: number | undefined;
 let toastTimer: number | undefined;
 
@@ -247,6 +266,11 @@ function renderBar(): void {
       "按月回看",
       icon("calendar", 16) + "月历",
       view === "month" ? "active" : ""
+    )}${btn(
+      "digest",
+      "日 / 周 / 月 / 年整理",
+      icon("layers", 16) + "整理",
+      view === "digest" ? "active" : ""
     )}</nav>` +
     `<div class="tools">${btn(
       "search",
@@ -275,6 +299,8 @@ function refresh(preserveScroll = false): void {
     renderUnlockCover();
   } else if (view === "month") {
     renderMonth();
+  } else if (view === "digest") {
+    renderDigestView();
   } else {
     renderDay();
   }
@@ -474,6 +500,7 @@ function renderDay(): void {
   </div></div>
   <div class="measure">
     ${renderPermissionBar()}
+    <div id="day-digest-slot">${renderDayDigestCardHtml()}</div>
     <div id="filters">
       ${renderTabsHtml("source", activeSource, apps)}
       <div class="share">${btn("share", "导出这一天", icon("share", 16) + "导出", "", endDisabled)}${ib("daymenu", "当日操作", "more")}</div>
@@ -482,6 +509,133 @@ function renderDay(): void {
   </div>`;
 
   renderDayText();
+}
+
+function findDigest(period: DigestPeriod, periodKey: string): DigestRecord | undefined {
+  return allDigests.find((d) => d.period === period && d.periodKey === periodKey);
+}
+
+function digestPeriodLabel(period: DigestPeriod): string {
+  return DIGEST_PERIOD_META.find((m) => m.id === period)?.label ?? period;
+}
+
+function formatDigestKeyHeading(period: DigestPeriod, periodKey: string): string {
+  if (period === "day") {
+    const { year, month, day, weekday } = parseDayKey(periodKey);
+    return `${year} 年 ${month} 月 ${day} 日 · ${weekday}`;
+  }
+  if (period === "week") {
+    const [y, w] = periodKey.split("-W");
+    return `${y} 年 第 ${Number(w)} 周`;
+  }
+  if (period === "month") {
+    const [y, m] = periodKey.split("-");
+    return `${y} 年 ${Number(m)} 月`;
+  }
+  return `${periodKey} 年度`;
+}
+
+function formatDigestMarkdownExport(d: DigestRecord): string {
+  const heading = d.title ? `# ${d.periodKey} · ${d.title}` : `# ${d.periodKey}`;
+  const tagsLine = d.tags.length ? `\n\n${d.tags.map((t) => `#${t}`).join(" ")}` : "";
+  return `${heading}${tagsLine}\n\n${d.content}\n`;
+}
+
+function renderDayDigestCardHtml(): string {
+  const dg = findDigest("day", selectedDayKey);
+  if (!dg) return "";
+  const idKey = `${dg.period}:${dg.periodKey}`;
+  const tagsHtml = dg.tags.length
+    ? `<div class="digest-tags">${dg.tags.map((t) => `<span class="digest-tag">#${esc(t)}</span>`).join("")}</div>`
+    : "";
+  return `<aside class="day-digest">
+    <div class="day-digest-head">
+      <div class="day-digest-title">
+        <span class="digest-badge">日整理</span>
+        ${dg.title ? `<strong>${esc(dg.title)}</strong>` : ""}
+      </div>
+      <div class="digest-ops">
+        ${ib(
+          "toggle-day-digest",
+          dayDigestCollapsed ? "展开整理" : "收起整理",
+          "down",
+          dayDigestCollapsed ? "collapsed-chevron" : ""
+        )}
+        ${ib("copy-digest:" + idKey, "复制整理", "copy")}
+        ${ib("edit-digest:" + idKey, "编辑整理", "edit")}
+        ${ib("ask-del-digest:" + idKey, "删除整理", "trash")}
+      </div>
+    </div>
+    ${dayDigestCollapsed ? "" : `${tagsHtml}<div class="md-body">${renderSafeMarkdown(dg.content)}</div>`}
+  </aside>`;
+}
+
+function renderDigestView(): void {
+  const periodCounts = new Map<DigestPeriod, number>();
+  for (const m of DIGEST_PERIOD_META) periodCounts.set(m.id, 0);
+  for (const d of allDigests) {
+    periodCounts.set(d.period, (periodCounts.get(d.period) ?? 0) + 1);
+  }
+  const items = allDigests.filter((d) => d.period === activeDigestPeriod);
+  const tabsHtml = `<div class="tabs">${DIGEST_PERIOD_META.map((m) => {
+    const count = periodCounts.get(m.id) ?? 0;
+    const label = count > 0 ? `${m.unit} · ${count}` : m.unit;
+    return btn(
+      `dperiod:${m.id}`,
+      m.label,
+      esc(label),
+      activeDigestPeriod === m.id ? "chosen" : "",
+      `aria-pressed="${activeDigestPeriod === m.id}"`
+    );
+  }).join("")}</div>`;
+
+  const cardsHtml = items
+    .map((d) => {
+      const idKey = `${d.period}:${d.periodKey}`;
+      const tagsHtml = d.tags.length
+        ? `<div class="digest-tags">${d.tags.map((t) => `<span class="digest-tag">#${esc(t)}</span>`).join("")}</div>`
+        : "";
+      const jumpDayBtn =
+        d.period === "day"
+          ? btn("open-day:" + d.periodKey, "查看当日原记", "查看原记", "inline")
+          : "";
+      return `<article class="digest-card" id="digest-${esc(d.period)}-${esc(d.periodKey)}">
+        <div class="digest-card-meta">
+          <span class="digest-badge">${esc(digestPeriodLabel(d.period))}</span>
+          <span>${esc(formatDigestKeyHeading(d.period, d.periodKey))}</span>
+          ${d.generator ? `<span>· ${esc(d.generator)}</span>` : ""}
+          ${jumpDayBtn}
+        </div>
+        <div class="digest-card-head">
+          <h2>${esc(d.title || d.periodKey)}</h2>
+          <div class="digest-ops">
+            ${ib("copy-digest:" + idKey, "复制整理", "copy")}
+            ${ib("export-digest:" + idKey, "导出 Markdown", "share")}
+            ${ib("edit-digest:" + idKey, "编辑整理", "edit")}
+            ${ib("ask-del-digest:" + idKey, "删除整理", "trash")}
+          </div>
+        </div>
+        ${tagsHtml}
+        <div class="md-body">${renderSafeMarkdown(d.content)}</div>
+      </article>`;
+    })
+    .join("");
+
+  const emptyHtml = `<div class="empty">
+    ${icon("layers", 32)}
+    <h3>还没有${esc(digestPeriodLabel(activeDigestPeriod))}</h3>
+    <p>KeyMemo 本身不内置模型，可通过 CLI 交由你信任的外部 AI 定时读取素材并加密写回：</p>
+    <div class="digest-empty-cli">${esc(digestCliSample())}</div>
+    ${btn("copy-digest-cli", "复制整理命令", icon("copy", 15) + "复制整理命令", "inline")}
+  </div>`;
+
+  page.innerHTML = `<div class="digest-wrap">
+    <div class="digest-head">
+      <h1>整理手记</h1>
+      ${tabsHtml}
+    </div>
+    ${items.length ? `<div class="digest-list">${cardsHtml}</div>` : emptyHtml}
+  </div>`;
 }
 
 function renderDayText(): void {
@@ -661,7 +815,12 @@ async function runSearch(): Promise<void> {
   const matchesEl = $("#matches");
   if (!matchesEl) return;
   try {
-    searchItems = await api.searchEntries(searchQuery, undefined, 150);
+    const [entries, digests] = await Promise.all([
+      api.searchEntries(searchQuery, undefined, 150),
+      searchQuery ? api.searchDigests(searchQuery, 20) : Promise.resolve([]),
+    ]);
+    searchItems = entries;
+    searchDigestItems = digests;
   } catch {
     return;
   }
@@ -679,31 +838,51 @@ async function runSearch(): Promise<void> {
     return escaped.replace(re, (m) => `<mark>${m}</mark>`);
   };
 
+  const digestHitsHtml =
+    searchAppFilter === "全部" && searchDigestItems.length
+      ? `<h3>整理手记</h3>` +
+        searchDigestItems
+          .map((d) => {
+            const snippet = d.content.replace(/\s+/g, " ").slice(0, 110);
+            const label = d.title ? `${d.periodKey} · ${d.title}` : d.periodKey;
+            return btn(
+              `jump-digest:${d.period}:${d.periodKey}`,
+              `前往 ${label}`,
+              `<time>${esc(digestPeriodLabel(d.period))}</time><span><span class="match-ctx">${highlight(label)}</span>${highlight(snippet)}</span>${icon("next", 14)}`,
+              "match"
+            );
+          })
+          .join("")
+      : "";
+
   let lastDay = "";
+  const entryHitsHtml = filtered
+    .map((e) => {
+      const meta = parseDayKey(e.dayKey);
+      const heading =
+        lastDay !== e.dayKey ? `<h3>${meta.month} 月 ${meta.day} 日　${meta.weekday}</h3>` : "";
+      lastDay = e.dayKey;
+      const preview = e.editedText.trim() || e.rawText;
+      const hitText = qLower ? highlight(preview) : esc(preview);
+      const ctxTitle = formatContextTitle(e);
+      const ctxHtml = ctxTitle
+        ? `<span class="match-ctx">${esc(e.appName)} · ${qLower ? highlight(ctxTitle) : esc(ctxTitle)}</span>`
+        : "";
+      return (
+        heading +
+        btn(
+          `jump:${e.dayKey}:${e.id}`,
+          `前往 ${e.dayKey}`,
+          `<time>${localHM(e.timestamp)}</time><span>${ctxHtml}${hitText}</span>${icon("next", 14)}`,
+          "match"
+        )
+      );
+    })
+    .join("");
+
   matchesEl.innerHTML =
-    filtered
-      .map((e) => {
-        const meta = parseDayKey(e.dayKey);
-        const heading =
-          lastDay !== e.dayKey ? `<h3>${meta.month} 月 ${meta.day} 日　${meta.weekday}</h3>` : "";
-        lastDay = e.dayKey;
-        const preview = e.editedText.trim() || e.rawText;
-        const hitText = qLower ? highlight(preview) : esc(preview);
-        const ctxTitle = formatContextTitle(e);
-        const ctxHtml = ctxTitle
-          ? `<span class="match-ctx">${esc(e.appName)} · ${qLower ? highlight(ctxTitle) : esc(ctxTitle)}</span>`
-          : "";
-        return (
-          heading +
-          btn(
-            `jump:${e.dayKey}:${e.id}`,
-            `前往 ${e.dayKey}`,
-            `<time>${localHM(e.timestamp)}</time><span>${ctxHtml}${hitText}</span>${icon("next", 14)}`,
-            "match"
-          )
-        );
-      })
-      .join("") || '<div class="empty"><h3>没有找到相符的手记</h3><p>换个词，或切换其他应用看看。</p></div>';
+    digestHitsHtml + entryHitsHtml ||
+    '<div class="empty"><h3>没有找到相符的手记</h3><p>换个词，或切换其他应用看看。</p></div>';
 }
 
 function openPreferencesModal(): void {
@@ -950,8 +1129,69 @@ async function patchConfig(patch: Partial<AppOverview["config"]>): Promise<void>
   say("设置已保存");
 }
 
+function openEditDigestModal(period: DigestPeriod, periodKey: string): void {
+  const existing = findDigest(period, periodKey);
+  if (!existing) return;
+  popup(
+    `编辑${digestPeriodLabel(period)} · ${periodKey}`,
+    `<form id="edit-digest-form" class="edit-digest-form" autocomplete="off">
+      <label>标题（可选）<input id="dg-title" value="${esc(existing.title)}" placeholder="一句话概括这一阶段" /></label>
+      <label>标签（逗号分隔）<input id="dg-tags" value="${esc(existing.tags.join(", "))}" placeholder="架构, 复盘" /></label>
+      <label>正文（Markdown）<textarea id="dg-content" required>${esc(existing.content)}</textarea></label>
+      <output role="alert" id="dg-err"></output>
+      <div class="actions">
+        ${btn("close", "取消", "取消")}
+        <button class="primary" type="submit">保存加密手记</button>
+      </div>
+    </form>`,
+    "search"
+  );
+  const form = $("#edit-digest-form") as HTMLFormElement;
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const title = ($("#dg-title") as HTMLInputElement).value.trim();
+    const rawTags = ($("#dg-tags") as HTMLInputElement).value;
+    const content = ($("#dg-content") as HTMLTextAreaElement).value.trim();
+    const out = $("#dg-err")!;
+    if (!content) {
+      out.textContent = "正文不能为空。";
+      return;
+    }
+    const tags = rawTags
+      .split(/[,，]/)
+      .map((t) => t.trim())
+      .filter(Boolean);
+    try {
+      await api.saveDigest(period, periodKey, title, content, tags);
+      allDigests = await api.listDigests();
+      panel.close();
+      refresh(true);
+      say("已加密保存整理手记");
+    } catch (err) {
+      out.textContent = String(err);
+    }
+  };
+}
+
+function openConfirmDeleteDigest(period: DigestPeriod, periodKey: string): void {
+  const existing = findDigest(period, periodKey);
+  const label = existing?.title ? `${periodKey} · ${existing.title}` : periodKey;
+  popup(
+    `删除这篇${digestPeriodLabel(period)}？`,
+    `<p class="hint">${esc(label)}。仅移除整理手记，不会影响原始输入记录。</p>
+    <div class="actions">${btn("close", "取消", "取消")}${btn(
+      `confirm-del-digest:${period}:${periodKey}`,
+      "确认删除",
+      "确认删除",
+      "primary"
+    )}</div>`
+  );
+}
+
 async function syncUnlockedState(preferredDay?: string): Promise<void> {
-  days = await api.getDaySummaries();
+  const [dayList, digestList] = await Promise.all([api.getDaySummaries(), api.listDigests()]);
+  days = dayList;
+  allDigests = digestList;
   if (preferredDay) {
     selectedDayKey = preferredDay;
   } else if (!days.some((d) => d.dayKey === selectedDayKey)) {
@@ -972,7 +1212,9 @@ async function openDay(dayKey: string): Promise<void> {
   calendarMonth = month;
   activeSource = "全部";
   view = "read";
-  dayEntries = await api.getDayEntries(dayKey);
+  const [entries, digestList] = await Promise.all([api.getDayEntries(dayKey), api.listDigests()]);
+  dayEntries = entries;
+  allDigests = digestList;
   refresh();
 }
 
@@ -982,6 +1224,8 @@ async function lockNow(): Promise<void> {
   overview = await api.lockVault();
   days = [];
   dayEntries = [];
+  allDigests = [];
+  searchDigestItems = [];
   dayPreviewCache.clear();
   activeSource = "全部";
   view = "read";
@@ -1022,12 +1266,89 @@ document.addEventListener("click", async (e) => {
     }
     case "read":
       view = "read";
+      allDigests = await api.listDigests();
       refresh();
       break;
     case "month":
       view = "month";
       refresh();
       break;
+    case "digest":
+      view = "digest";
+      allDigests = await api.listDigests();
+      refresh();
+      break;
+    case "dperiod":
+      activeDigestPeriod = val as DigestPeriod;
+      allDigests = await api.listDigests();
+      renderDigestView();
+      break;
+    case "toggle-day-digest": {
+      dayDigestCollapsed = !dayDigestCollapsed;
+      const slot = $("#day-digest-slot");
+      if (slot) slot.innerHTML = renderDayDigestCardHtml();
+      break;
+    }
+    case "copy-digest": {
+      const sep = val.indexOf(":");
+      const p = val.slice(0, sep) as DigestPeriod;
+      const k = val.slice(sep + 1);
+      const dg = findDigest(p, k);
+      if (dg) await copyText(formatDigestMarkdownExport(dg), "已复制整理手记");
+      break;
+    }
+    case "export-digest": {
+      const sep = val.indexOf(":");
+      const p = val.slice(0, sep) as DigestPeriod;
+      const k = val.slice(sep + 1);
+      const dg = findDigest(p, k);
+      if (!dg) break;
+      const md = formatDigestMarkdownExport(dg);
+      const a = document.createElement("a");
+      a.download = `KeyMemo-digest-${p}-${k}.md`;
+      a.href = URL.createObjectURL(new Blob([md], { type: "text/markdown;charset=utf-8" }));
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      say("已导出整理 Markdown");
+      break;
+    }
+    case "edit-digest": {
+      const sep = val.indexOf(":");
+      openEditDigestModal(val.slice(0, sep) as DigestPeriod, val.slice(sep + 1));
+      break;
+    }
+    case "ask-del-digest": {
+      const sep = val.indexOf(":");
+      openConfirmDeleteDigest(val.slice(0, sep) as DigestPeriod, val.slice(sep + 1));
+      break;
+    }
+    case "confirm-del-digest": {
+      const sep = val.indexOf(":");
+      const p = val.slice(0, sep) as DigestPeriod;
+      const k = val.slice(sep + 1);
+      await api.deleteDigest(p, k);
+      allDigests = await api.listDigests();
+      panel.close();
+      refresh(true);
+      say("已删除整理手记");
+      break;
+    }
+    case "copy-digest-cli":
+      await copyText(digestCliSample(), "已复制整理 CLI 命令");
+      break;
+    case "jump-digest": {
+      const sep = val.indexOf(":");
+      const p = val.slice(0, sep) as DigestPeriod;
+      const k = val.slice(sep + 1);
+      panel.close();
+      activeDigestPeriod = p;
+      view = "digest";
+      allDigests = await api.listDigests();
+      refresh();
+      const target = document.getElementById(`digest-${p}-${k}`);
+      if (target) target.scrollIntoView({ block: "center" });
+      break;
+    }
     case "prev-day":
       await openDay(shiftDayKey(selectedDayKey, -1));
       break;
@@ -1196,7 +1517,11 @@ document.addEventListener("click", async (e) => {
       await api.revealVault();
       break;
     case "copy-cli":
-      await copyText('keymemo show\nkeymemo search "关键词" --jsonl\nkeymemo export --format jsonl', "已复制 CLI 命令");
+      await copyText(
+        'keymemo show\nkeymemo search "关键词" --jsonl\nkeymemo digest pending --json\nkeymemo digest sources day ' +
+          todayKey(),
+        "已复制 CLI 命令"
+      );
       break;
     case "retry-capture":
       overview = await api.retryCapture();
@@ -1372,8 +1697,21 @@ async function bootstrap(): Promise<void> {
     panel.innerHTML = "";
     days = [];
     dayEntries = [];
+    allDigests = [];
+    searchDigestItems = [];
     dayPreviewCache.clear();
     refresh();
+  });
+
+  await api.onDigestsChanged(async () => {
+    if (isCover()) return;
+    allDigests = await api.listDigests();
+    if (view === "digest") {
+      renderDigestView();
+    } else if (view === "read") {
+      const slot = $("#day-digest-slot");
+      if (slot) slot.innerHTML = renderDayDigestCardHtml();
+    }
   });
 
   const handleStatusUpdate = async () => {

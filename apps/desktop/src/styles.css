@@ -1018,6 +1018,270 @@ mark {
   padding: 5px 2px;
 }
 
+/* Digest Views (Day Card + Digest Archive) */
+.day-digest {
+  margin: 0 0 22px;
+  padding: 18px 20px 16px;
+  border-radius: 14px;
+  background: var(--lift);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 18px color-mix(in srgb, var(--shadow) 42%, transparent);
+}
+
+.day-digest-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.day-digest-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.digest-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  background: var(--wash);
+  color: var(--brand);
+  letter-spacing: 0.02em;
+}
+
+.day-digest-title strong {
+  font: 600 16px/1.45 var(--song);
+  color: var(--ink);
+}
+
+.digest-ops {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  color: var(--dim);
+}
+
+.collapsed-chevron svg {
+  transform: rotate(-90deg);
+}
+
+.digest-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 4px 0 12px;
+}
+
+.digest-tag {
+  font-size: 12px;
+  color: var(--dim);
+  background: var(--soft);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.md-body {
+  font-size: calc(var(--read) - 1px);
+  line-height: 1.85;
+  color: var(--ink);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
+.song .md-body {
+  font-family: var(--song);
+}
+
+.md-body h2,
+.md-body h3,
+.md-body h4,
+.md-body h5 {
+  font-family: var(--song);
+  font-weight: 600;
+  margin: 14px 0 6px;
+  line-height: 1.45;
+  color: var(--ink);
+}
+
+.md-body h2 {
+  font-size: 1.12em;
+}
+
+.md-body h3 {
+  font-size: 1.04em;
+}
+
+.md-body p {
+  margin: 6px 0 10px;
+}
+
+.md-body ul,
+.md-body ol {
+  margin: 6px 0 10px;
+  padding-left: 20px;
+}
+
+.md-body li {
+  margin: 3px 0;
+}
+
+.md-body blockquote {
+  margin: 8px 0 10px;
+  padding: 6px 12px;
+  border-left: 2.5px solid var(--brand);
+  background: var(--soft);
+  border-radius: 0 8px 8px 0;
+  color: var(--dim);
+}
+
+.md-body code {
+  font-family: var(--mono);
+  font-size: 0.88em;
+  background: var(--soft);
+  padding: 1px 5px;
+  border-radius: 5px;
+}
+
+.md-body pre {
+  margin: 8px 0 12px;
+  padding: 10px 13px;
+  border-radius: 9px;
+  background: var(--soft);
+  overflow: auto;
+}
+
+.md-body pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.md-body hr {
+  border: none;
+  border-top: 1px solid var(--line);
+  margin: 12px 0;
+}
+
+.md-body a {
+  color: var(--brand);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.digest-wrap {
+  max-width: 780px;
+  width: calc(100% - 64px);
+  margin: 28px auto 64px;
+}
+
+.digest-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+
+.digest-head h1 {
+  font: 600 32px/1.25 var(--song);
+}
+
+.digest-list {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.digest-card {
+  padding: 20px 22px 18px;
+  border-radius: 15px;
+  background: var(--lift);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 18px color-mix(in srgb, var(--shadow) 36%, transparent);
+}
+
+.digest-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--dim);
+  margin-bottom: 6px;
+}
+
+.digest-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.digest-card-head h2 {
+  font: 600 20px/1.4 var(--song);
+  color: var(--ink);
+}
+
+.digest-empty-cli {
+  margin: 18px auto 12px;
+  max-width: 520px;
+  text-align: left;
+  padding: 13px 16px;
+  border-radius: 10px;
+  background: var(--soft);
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.75;
+  color: var(--ink);
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.edit-digest-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.edit-digest-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  color: var(--dim);
+}
+
+.edit-digest-form input,
+.edit-digest-form textarea {
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 14px;
+  outline: none;
+  user-select: text;
+}
+
+.edit-digest-form textarea {
+  height: 240px;
+  font-family: var(--ui);
+  line-height: 1.75;
+}
+
+.edit-digest-form input:focus,
+.edit-digest-form textarea:focus {
+  border-color: var(--brand);
+}
+
 .swatch i {
   display: block;
   width: 100%;

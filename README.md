@@ -39,22 +39,23 @@ KeyMemo quietly preserves **your own typed text** in a local, end-to-end encrypt
   - Skips OS secure input (`IsSecureEventInputEnabled`) **plus** an `AXSecureTextField` fallback check.
   - Excludes major password managers (1Password, Bitwarden, KeePassXC, Apple Passwords, Keychain Access) out of the box.
   - Never records clipboard paste contents unless explicitly opted in (logs `[⌘V]` marker only).
-- **Native CLI & Read-Only MCP Server**  
-  Query, search, and export your encrypted archive from the terminal (`keymemo`), or connect Claude Desktop / Cursor / any MCP-compatible AI client via the built-in read-only stdio MCP server (`keymemo mcp`).
+- **Standalone CLI & External AI Digest Pipeline**  
+  Query, search, and export your encrypted archive from the terminal (`keymemo`), and drive automated **daily / weekly / monthly / yearly** digests from any external AI agent or script via `keymemo digest`—keeping KeyMemo itself 100% offline with zero built-in LLM keys or network calls.
 
 ## Security Architecture
 
 ```text
   ┌─────────────────────────────────────────────────────────────────────┐
-  │  Background Capture (LOCKED — holds X25519 Public Key ONLY)         │
+  │  Background Capture & Digest Write (LOCKED — Public Key ONLY)       │
   │                                                                     │
   │  CGEventTap + ImeCandidateAdapter ──► Ephemeral X25519 + HKDF-SHA256│
   │  (skips self / password fields /       ──► XChaCha20-Poly1305       │
   │   password managers)                   ──► vault/YYYY-MM-DD.<id>.kmv2
+  │  keymemo digest save (CLI)             ──► vault/digests/<p>.<id>.kmv2
   └─────────────────────────────────────────────────────────────────────┘
 
   ┌─────────────────────────────────────────────────────────────────────┐
-  │  Interactive Read / Search / Export / MCP (UNLOCKED in RAM)         │
+  │  Interactive Read / Search / Export / Digests (UNLOCKED in RAM)     │
   │                                                                     │
   │  Passphrase ──► Argon2id ──► Unwrap X25519 Secret Key (vault.meta)  │
   │             ──► Decrypt Shards + Apply Tombstones ──► RAM Index     │
@@ -66,7 +67,7 @@ For the full cryptographic specification, AAD bindings, shard format, and threat
 
 ## Platform Support
 
-| Platform | Encrypted Vault / UI / Search / CLI / MCP | Background Input Capture |
+| Platform | Encrypted Vault / UI / Search / CLI | Background Input Capture |
 | --- | --- | --- |
 | **macOS** (13+) | Full support | Implemented (`CGEventTap` + `AXObserver` + `ImeCandidateAdapter`) |
 | **Windows** | Full support | Adapter scaffold ready (`crates/keymemo-core/src/capture/windows.rs`) |
@@ -78,9 +79,9 @@ For the full cryptographic specification, AAD bindings, shard format, and threat
 
 | Path | Description |
 | --- | --- |
-| `crates/keymemo-core` | Cross-platform Rust core: Argon2id/X25519/XChaCha20-Poly1305 sharded vault, tombstone deletes, input fusion state machine, pure-Rust polyphonic pinyin matcher, pluggable `ImeCandidateAdapter`, and `CaptureBackend` trait |
-| `crates/keymemo-cli` | Standalone `keymemo` CLI and read-only stdio MCP server (`keymemo mcp`) |
-| `apps/desktop` | Tauri v2 desktop app (single-instance guard, system tray, launch at login, sleep/screen-lock auto-lock, Warm Paper & Dusk Blue editorial journal UI) |
+| `crates/keymemo-core` | Cross-platform Rust core: Argon2id/X25519/XChaCha20-Poly1305 sharded vault, periodic digests (`day`/`week`/`month`/`year`), tombstone deletes, input fusion state machine, pure-Rust polyphonic pinyin matcher, pluggable `ImeCandidateAdapter`, and `CaptureBackend` trait |
+| `crates/keymemo-cli` | Standalone `keymemo` CLI (query, search, export, and periodic digest workflow) |
+| `apps/desktop` | Tauri v2 desktop app (single-instance guard, system tray, launch at login, sleep/screen-lock auto-lock, Warm Paper & Dusk Blue editorial journal & digest UI) |
 | `docs/CRYPTO.md` | Cryptographic protocol, storage layout, and security boundaries |
 | `docs/MOBILE_FEASIBILITY.md` | Research conclusion on Android, iOS, and HarmonyOS NEXT platform constraints ([简体中文](docs/MOBILE_FEASIBILITY.zh-CN.md)) |
 | `scripts/build-macos.sh` | Open-source-friendly macOS build & local code-signing helper |
@@ -99,7 +100,7 @@ For the full cryptographic specification, AAD bindings, shard format, and threat
 # Run the full Rust workspace test suite
 cargo test --workspace
 
-# Build the standalone CLI (includes read-only MCP server)
+# Build the standalone CLI
 cargo build --release -p keymemo-cli
 
 # Build the macOS desktop app
@@ -114,47 +115,34 @@ pnpm tauri build
 > **macOS Privacy Permissions (TCC) Tip:**  
 > Ad-hoc signed rebuilds change the binary's CDHash, causing macOS to require re-granting Accessibility / Input Monitoring permissions after every build. To keep permissions persistent across local rebuilds, create a local self-signed Code Signing certificate named `KeyMemo Local Dev` in Keychain Access—`./scripts/build-macos.sh` automatically detects and uses it, and cleanly falls back to ad-hoc signing (`-`) when absent.
 
-## CLI & AI (MCP) Integration
+## CLI & Periodic Digest Workflow
 
-### CLI Examples
+KeyMemo deliberately embeds **no AI models or network calls**. Instead, any external AI assistant or scheduled script can drive **daily / weekly / monthly / yearly** digests in 3 lean CLI commands:
 
 ```bash
 # Inspect vault status (no passphrase required)
 keymemo status
 
-# Read today's entries as Markdown (prompts securely on TTY)
+# Read today's entries as Markdown (prompts securely on TTY, or via KEYMEMO_PASSPHRASE / --password-stdin)
 keymemo show
 
 # Full-text search and emit JSONL for scripts or AI pipelines
 keymemo search "architecture" --jsonl
 
-# Export a specific day to Markdown or JSONL
-keymemo export --day 2026-12-23 --format markdown
-```
+# 1) List completed periods that are missing or stale (ordered day -> week -> month -> year)
+keymemo digest pending --json
 
-### Read-Only MCP Server
+# 2) Export pyramid source material for a period
+#    (day <- raw entries; week <- 7 day digests; month <- natural month's day digests; year <- 12 month digests)
+keymemo digest sources day 2026-12-23
 
-`keymemo mcp` exposes four strictly read-only MCP tools over stdio JSON-RPC 2.0:
+# 3) Seal the generated Markdown back into the encrypted vault (public-key only, no passphrase needed)
+cat summary.md | keymemo digest save day 2026-12-23 --title "Architecture Wrap-up" --tags "architecture,review"
 
-- `list_days` — List recorded days with entry counts, character counts, and active apps
-- `read_day` — Read a specific day as Markdown or JSONL (optionally including pre-edit raw keystrokes)
-- `search_entries` — Full-text cross-day search with optional app filtering
-- `stats` — Overall archive statistics
-
-Example configuration for Claude Desktop / Cursor / MCP clients:
-
-```json
-{
-  "mcpServers": {
-    "keymemo": {
-      "command": "keymemo",
-      "args": ["mcp"],
-      "env": {
-        "KEYMEMO_PASSPHRASE": "your-vault-passphrase"
-      }
-    }
-  }
-}
+# List, inspect, or delete saved digests
+keymemo digest list
+keymemo digest show week 2026-W52
+keymemo digest delete day 2026-12-23
 ```
 
 ## Contributing

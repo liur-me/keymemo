@@ -24,7 +24,7 @@ KeyMemo 用极低侵入的方式，把**你自己输入的文字**加密保存�
 - **不换输入法**（照常用微信输入法等原生/第三方输入法）
 - **不录屏、不跑 OCR**（不截屏、不吃电、不误扫别人发来的屏幕内容）
 - **不上传云端**（完全本地加密，支持自带网盘同步）
-- **支持 CLI 与只读 MCP 接入**，方便把你自己的文字档案交给 AI 做每日复盘或记忆检索
+- **纯 CLI 开放接口**，方便由外部 AI 驱动日 / 周 / 月 / 年自动整理，再加密写回同一份本地手记库
 
 ## 核心特性
 
@@ -43,22 +43,23 @@ KeyMemo 用极低侵入的方式，把**你自己输入的文字**加密保存�
   - 跳过系统安全输入模式（`IsSecureEventInputEnabled`），并叠加 `AXSecureTextField` 焦点兜底检查。
   - 内置主流密码管理器黑名单（1Password、Bitwarden、KeePassXC、Apple 密码、钥匙串访问）。
   - 默认不记录剪贴板粘贴内容（仅记 `[⌘V]` 标记，需手动开启才记录）。
-- **独立 CLI 与只读 MCP Server**  
-  支持命令行检索导出（`keymemo`），并内置只读 stdio JSON-RPC 2.0 MCP Server（`keymemo mcp`），可直接接入 Claude Desktop、Cursor 等任意 MCP 客户端。
+- **精简纯 CLI 与外部 AI 整理闭环**  
+  KeyMemo 本身不内置模型、不发起任何网络请求，只通过精简的 `keymemo` 命令行提供检索、导出，以及 **日 / 周 / 月 / 年** 整理素材输出与公钥加密写回（`keymemo digest`），由外部 AI 助手或脚本按需驱动。
 
 ## 加密与数据流架构
 
 ```text
   ┌─────────────────────────────────────────────────────────────────────┐
-  │  后台无感采集（锁定状态 —— 进程内仅持有 X25519 公钥）                  │
+  │  后台无感采集 & 整理写回（锁定状态 —— 仅持有 X25519 公钥）              │
   │                                                                     │
   │  CGEventTap + ImeCandidateAdapter ──► 临时 X25519 + HKDF-SHA256     │
   │  (自动跳过自身 / 密码框 / 密码管理器) ──► XChaCha20-Poly1305          │
   │                                    ──► vault/YYYY-MM-DD.<id>.kmv2   │
+  │  keymemo digest save (CLI)         ──► vault/digests/<p>.<id>.kmv2  │
   └─────────────────────────────────────────────────────────────────────┘
 
   ┌─────────────────────────────────────────────────────────────────────┐
-  │  查看 / 搜索 / 导出 / MCP 检索（仅解锁期间驻留内存）                    │
+  │  查看 / 搜索 / 导出 / 阅读整理（仅解锁期间驻留内存）                    │
   │                                                                     │
   │  主密码 ──► Argon2id ──► 解包 X25519 私钥 (vault.meta)               │
   │         ──► 解密全部分片 + 合并 Tombstone ──► 毫秒级内存索引          │
@@ -70,7 +71,7 @@ KeyMemo 用极低侵入的方式，把**你自己输入的文字**加密保存�
 
 ## 平台支持矩阵
 
-| 平台 | 加密存储 / 桌面时间轴 / 搜索 / CLI / MCP | 后台无感采集 |
+| 平台 | 加密存储 / 桌面时间轴 / 搜索 / CLI | 后台无感采集 |
 | --- | --- | --- |
 | **macOS** (13+) | 完整支持 | 已实现（`CGEventTap` + `AXObserver` + `ImeCandidateAdapter`） |
 | **Windows** | 完整支持 | 适配器骨架已预留（`crates/keymemo-core/src/capture/windows.rs`） |
@@ -82,9 +83,9 @@ KeyMemo 用极低侵入的方式，把**你自己输入的文字**加密保存�
 
 | 目录 | 说明 |
 | --- | --- |
-| `crates/keymemo-core` | 跨平台 Rust 核心库（Argon2id + X25519 + XChaCha20-Poly1305 分片加密库、Tombstone 逻辑删除、输入融合状态机、纯 Rust 多音字拼音校验、可扩展 `ImeCandidateAdapter` 与 `CaptureBackend`） |
-| `crates/keymemo-cli` | 独立 `keymemo` 命令行工具与只读 stdio MCP Server（`keymemo mcp`） |
-| `apps/desktop` | Tauri v2 跨平台桌面端（单实例保护、系统托盘、开机自启、系统锁屏/休眠自动锁库、暖纸与暮蓝双主题手记阅读界面） |
+| `crates/keymemo-core` | 跨平台 Rust 核心库（Argon2id + X25519 + XChaCha20-Poly1305 分片加密库、日/周/月/年整理金字塔、Tombstone 逻辑删除、输入融合状态机、纯 Rust 多音字拼音校验、可扩展 `ImeCandidateAdapter` 与 `CaptureBackend`） |
+| `crates/keymemo-cli` | 独立 `keymemo` 命令行工具（检索、导出与日/周/月/年整理接口） |
+| `apps/desktop` | Tauri v2 跨平台桌面端（单实例保护、系统托盘、开机自启、系统锁屏/休眠自动锁库、暖纸与暮蓝双主题手记与整理阅读界面） |
 | `docs/CRYPTO.md` | 加密协议、分片存储格式与安全边界规范 |
 | `docs/MOBILE_FEASIBILITY.zh-CN.md` | 移动端（纯血鸿蒙 / iOS / Android）系统限制调研与暂缓结论（[English](docs/MOBILE_FEASIBILITY.md)） |
 | `scripts/build-macos.sh` | 开源友好的 macOS 本地构建与签名脚本 |
@@ -103,7 +104,7 @@ KeyMemo 用极低侵入的方式，把**你自己输入的文字**加密保存�
 # 运行全部 Rust 核心与工作区测试
 cargo test --workspace
 
-# 构建独立 CLI（含只读 MCP 服务）
+# 构建独立 CLI
 cargo build --release -p keymemo-cli
 
 # 构建 macOS 桌面应用（自动检测本地自签证书，无证书时回退 ad-hoc）
@@ -118,47 +119,34 @@ pnpm tauri build
 > **macOS 隐私权限（TCC）提示：**  
 > 默认 ad-hoc 签名在每次重编后会改变二进制哈希，导致 macOS 需要重新勾选辅助功能/输入监控权限。可在「钥匙串访问」中创建一个名为 `KeyMemo Local Dev` 的本机自签代码签名证书，`./scripts/build-macos.sh` 会自动识别并固定签名，重装更新不再掉权限；未配置时自动回退 ad-hoc 签名（`-`），不影响直接开源构建。
 
-## CLI 与 AI（MCP）接入
+## CLI 与日 / 周 / 月 / 年整理闭环
 
-### 命令行示例
+KeyMemo 刻意**不内置任何 AI 模型与联网能力**。你可以用任意外部 AI 或定时脚本，通过 3 条精简 CLI 命令完成全周期自动整理：
 
 ```bash
 # 查看档案库状态（无需输入密码）
 keymemo status
 
-# 查看今日记录（终端安全输入主密码）
+# 查看今日记录（支持终端安全输入、--password-stdin 或 KEYMEMO_PASSPHRASE 环境变量）
 keymemo show
 
 # 全文搜索并输出 JSONL 供脚本或 AI 消费
 keymemo search "架构" --jsonl
 
-# 导出指定日期为 Markdown 或 JSONL
-keymemo export --day 2026-12-23 --format markdown
-```
+# 1) 查出缺失或已过时的待整理周期（默认跳过未结束周期，按 day -> week -> month -> year 排序）
+keymemo digest pending --json
 
-### 只读 MCP Server
+# 2) 导出金字塔整理素材
+#    （日 <- 原始记录；周 <- 该周 7 篇日整理；月 <- 该自然月全部日整理；年 <- 12 篇月整理）
+keymemo digest sources day 2026-12-23
 
-`keymemo mcp` 通过标准输入输出（stdio JSON-RPC 2.0）暴露 4 个严格只读工具：
+# 3) 将整理好的 Markdown 加密写回 Vault（仅用公钥加密，无需主密码）
+cat summary.md | keymemo digest save day 2026-12-23 --title "今日手记" --tags "架构,复盘"
 
-- `list_days` — 列出所有已记录日期、条数、字数及涉及应用
-- `read_day` — 按 Markdown 或 JSONL 格式读取指定日期记录（可选附带原始敲击序列）
-- `search_entries` — 跨日期全文搜索，支持按应用名过滤
-- `stats` — 查看档案库总体统计
-
-在 Claude Desktop / Cursor 等 MCP 客户端中的配置示例：
-
-```json
-{
-  "mcpServers": {
-    "keymemo": {
-      "command": "keymemo",
-      "args": ["mcp"],
-      "env": {
-        "KEYMEMO_PASSPHRASE": "你的主密码"
-      }
-    }
-  }
-}
+# 列出、查看或删除已保存的整理手记
+keymemo digest list
+keymemo digest show week 2026-W52
+keymemo digest delete day 2026-12-23
 ```
 
 ## 欢迎贡献

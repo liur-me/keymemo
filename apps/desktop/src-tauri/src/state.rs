@@ -1,7 +1,8 @@
 use keymemo_core::{
-    create_platform_capture, inspect_vault_state, list_day_keys_in_dir, matches_search,
-    summarize_day, CaptureBackend, CaptureCallbacks, CaptureStatus, DaySummary, KeyMemoConfig,
-    KeyMemoPaths, MemoEntry, PermissionState, VaultInitState, VaultReader, VaultWriter,
+    create_platform_capture, digests_dir_signature, inspect_vault_state, list_day_keys_in_dir,
+    matches_digest_search, matches_search, summarize_day, CaptureBackend, CaptureCallbacks,
+    CaptureStatus, DaySummary, DigestPeriod, DigestRecord, KeyMemoConfig, KeyMemoPaths, MemoEntry,
+    PermissionState, VaultInitState, VaultReader, VaultWriter,
 };
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -34,6 +35,8 @@ pub struct AppOverview {
 pub struct UnlockedSession {
     pub reader: VaultReader,
     pub days: BTreeMap<String, Vec<MemoEntry>>,
+    pub digests: BTreeMap<(DigestPeriod, String), DigestRecord>,
+    pub digests_sig: u64,
 }
 
 impl Drop for UnlockedSession {
@@ -54,13 +57,111 @@ impl Drop for UnlockedSession {
             entries.clear();
         }
         self.days.clear();
+        for d in self.digests.values_mut() {
+            d.zeroize_sensitive();
+        }
+        self.digests.clear();
     }
 }
 
 impl UnlockedSession {
     pub fn from_reader(reader: VaultReader) -> Result<Self, String> {
         let days = reader.load_all_days().map_err(|e| e.to_string())?;
-        Ok(Self { reader, days })
+        let digests_sig = digests_dir_signature(reader.vault_dir());
+        let digests = reader.load_all_digests().map_err(|e| e.to_string())?;
+        Ok(Self {
+            reader,
+            days,
+            digests,
+            digests_sig,
+        })
+    }
+
+    pub fn refresh_digests_if_changed(&mut self) -> Result<bool, String> {
+        let sig = digests_dir_signature(self.reader.vault_dir());
+        if sig == self.digests_sig {
+            return Ok(false);
+        }
+        let fresh = self.reader.load_all_digests().map_err(|e| e.to_string())?;
+        for d in self.digests.values_mut() {
+            d.zeroize_sensitive();
+        }
+        self.digests = fresh;
+        self.digests_sig = sig;
+        Ok(true)
+    }
+
+    pub fn list_digests(&mut self, period: Option<DigestPeriod>) -> Result<Vec<DigestRecord>, String> {
+        let _ = self.refresh_digests_if_changed()?;
+        let mut out: Vec<DigestRecord> = self
+            .digests
+            .values()
+            .filter(|d| period.map(|p| d.period == p).unwrap_or(true))
+            .cloned()
+            .collect();
+        out.sort_by(|a, b| {
+            a.period
+                .cmp(&b.period)
+                .then_with(|| b.period_key.cmp(&a.period_key))
+        });
+        Ok(out)
+    }
+
+    pub fn get_digest(
+        &mut self,
+        period: DigestPeriod,
+        period_key: &str,
+    ) -> Result<Option<DigestRecord>, String> {
+        let _ = self.refresh_digests_if_changed()?;
+        Ok(self.digests.get(&(period, period_key.to_string())).cloned())
+    }
+
+    pub fn save_digest(
+        &mut self,
+        period: DigestPeriod,
+        period_key: String,
+        title: String,
+        content: String,
+        tags: Vec<String>,
+        generator: Option<String>,
+    ) -> Result<DigestRecord, String> {
+        let rec = DigestRecord::new(period, period_key.clone(), title, content, tags, generator);
+        self.reader
+            .writer()
+            .save_digest(&rec)
+            .map_err(|e| e.to_string())?;
+        if let Some(mut old) = self.digests.insert((period, period_key), rec.clone()) {
+            old.zeroize_sensitive();
+        }
+        self.digests_sig = digests_dir_signature(self.reader.vault_dir());
+        Ok(rec)
+    }
+
+    pub fn delete_digest(&mut self, period: DigestPeriod, period_key: &str) -> Result<bool, String> {
+        let deleted = self
+            .reader
+            .delete_digest(period, period_key)
+            .map_err(|e| e.to_string())?;
+        if deleted {
+            if let Some(mut old) = self.digests.remove(&(period, period_key.to_string())) {
+                old.zeroize_sensitive();
+            }
+            self.digests_sig = digests_dir_signature(self.reader.vault_dir());
+        }
+        Ok(deleted)
+    }
+
+    pub fn search_digests(&mut self, query: &str, limit: usize) -> Result<Vec<DigestRecord>, String> {
+        let _ = self.refresh_digests_if_changed()?;
+        let mut matches: Vec<DigestRecord> = self
+            .digests
+            .values()
+            .filter(|d| matches_digest_search(d, query))
+            .cloned()
+            .collect();
+        matches.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        matches.truncate(limit);
+        Ok(matches)
     }
 
     pub fn insert_entry(&mut self, entry: MemoEntry) {

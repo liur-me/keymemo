@@ -48,17 +48,26 @@ For every flushed entry (or logical delete control record):
 3. Derive a 32-byte symmetric record key via HKDF-SHA256:
    - `ikm = ss`
    - `salt = eph_pk || pk`
-   - `info = "keymemo-entry-key-v2"`
+   - `info = "keymemo:v2:entry"`
 4. Encrypt the JSON plaintext with XChaCha20-Poly1305:
    - Nonce: random 24 bytes
-   - AAD: `"keymemo:entry:v2:" || day_key || ":" || eph_pk`
+   - AAD: `"keymemo:v2:entry:" || day_key` (or `"keymemo:v2:digest:" || period` for digest records)
 5. Format as one line:
    ```text
-   v2:<base64url(eph_pk)>:<base64url(nonce)>:<base64url(ciphertext)>
+   v2:<base64(eph_pk || nonce || ciphertext)>
    ```
-6. Append to `vault/YYYY-MM-DD.<device_id>.kmv2` while holding an OS-level exclusive file lock (`File::lock()` / `File::unlock()`), preventing interleaved writes from concurrent processes.
+6. Append to `vault/YYYY-MM-DD.<device_id>.kmv2` (or `vault/digests/<period>.<device_id>.kmv2` for periodic digests) while holding an OS-level exclusive file lock (`File::lock()` / `File::unlock()`), preventing interleaved writes from concurrent processes.
 
 > **Backward compatibility**: Readers scan both legacy `YYYY-MM-DD.kmv2` files and all `YYYY-MM-DD.<device_id>.kmv2` device shards for a given day, merge them, deduplicate by entry UUID, and sort chronologically.
+
+### Periodic Digests (`vault/digests/<period>.<device_id>.kmv2`)
+
+Daily, weekly, monthly, and yearly digests (`day`, `week`, `month`, `year`) reuse the exact same public-key envelope encryption under `vault/digests/`:
+
+- **Public-key writes**: Saving a digest via `keymemo digest save` requires only `pk` from `vault.meta` (no passphrase required) and never touches raw daily entry shards.
+- **Versioned append-only updates**: Saving an updated digest for the same `(period, period_key)` appends a new encrypted record; readers keep the newest `updated_at` version across all device shards.
+- **Logical deletes**: Deleting a digest appends an encrypted `DigestControlRecord::DigestTombstone { period, period_key, deleted_at }` without affecting raw daily entries.
+- **Memory & WebView hygiene**: Decrypted digest titles, bodies, and tags cached in `UnlockedSession` are explicitly zeroized on lock/close/sleep, and desktop rendering uses a zero-HTML-passthrough Markdown renderer to prevent stored XSS.
 
 ---
 

@@ -71,6 +71,20 @@ export interface MemoEntry {
   flushReason: string;
 }
 
+export type DigestPeriod = "day" | "week" | "month" | "year";
+
+export interface DigestRecord {
+  id: string;
+  period: DigestPeriod;
+  periodKey: string;
+  title: string;
+  content: string;
+  tags: string[];
+  generator?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export const api = {
   getOverview: () => invoke<AppOverview>("get_overview"),
   initVault: (passphrase: string, enableAutostart: boolean) =>
@@ -89,6 +103,21 @@ export const api = {
   deleteDay: (dayKey: string) => invoke<boolean>("delete_day_cmd", { dayKey }),
   exportDay: (dayKey: string, format: "markdown" | "jsonl", includeRaw: boolean) =>
     invoke<string>("export_day_cmd", { dayKey, format, includeRaw }),
+  listDigests: (period?: DigestPeriod) =>
+    invoke<DigestRecord[]>("list_digests_cmd", { period: period || null }),
+  getDigest: (period: DigestPeriod, periodKey: string) =>
+    invoke<DigestRecord | null>("get_digest_cmd", { period, periodKey }),
+  saveDigest: (
+    period: DigestPeriod,
+    periodKey: string,
+    title: string,
+    content: string,
+    tags: string[]
+  ) => invoke<DigestRecord>("save_digest_cmd", { period, periodKey, title, content, tags }),
+  deleteDigest: (period: DigestPeriod, periodKey: string) =>
+    invoke<boolean>("delete_digest_cmd", { period, periodKey }),
+  searchDigests: (query: string, limit = 50) =>
+    invoke<DigestRecord[]>("search_digests_cmd", { query, limit }),
   setPaused: (paused: boolean) => invoke<AppOverview>("set_paused_cmd", { paused }),
   updateConfig: (config: KeyMemoConfig) => invoke<AppOverview>("update_config_cmd", { config }),
   retryCapture: () => invoke<AppOverview>("retry_capture_cmd"),
@@ -99,6 +128,8 @@ export const api = {
   revealApp: () => invoke<void>("reveal_app_cmd"),
   onEntryCaptured: (cb: (dayKey: string) => void): Promise<UnlistenFn> =>
     listen<string>("keymemo://entry-captured", (e) => cb(e.payload)),
+  onDigestsChanged: (cb: () => void): Promise<UnlistenFn> =>
+    listen("keymemo://digests-changed", () => cb()),
   onVaultLocked: (cb: () => void): Promise<UnlistenFn> =>
     listen("keymemo://vault-locked", () => cb()),
   onStatusChanged: (cb: () => void): Promise<UnlistenFn> =>
