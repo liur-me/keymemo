@@ -24,8 +24,8 @@ pub use digest::{
 };
 pub use editor::{is_low_value_noise_line, FlushedLine, LineEditor};
 pub use engine::{
-    is_self_app, EngineEnvironment, EngineStats, InputStateMachine, KeyCode, KeyInputEvent,
-    OutputSink, TimerKind,
+    is_focus_changing_key, is_self_app, is_system_auth_app, EngineEnvironment, EngineStats,
+    InputStateMachine, KeyCode, KeyInputEvent, OutputSink, TimerKind,
 };
 pub use export::Exporter;
 pub use models::{

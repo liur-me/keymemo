@@ -5,10 +5,11 @@ use crate::capture::{
 };
 use crate::editor::{is_low_value_noise_line, FlushedLine};
 use crate::engine::{
-    EngineEnvironment, InputStateMachine, KeyCode, KeyInputEvent, OutputSink, TimerKind,
+    is_focus_changing_key, EngineEnvironment, InputStateMachine, KeyCode, KeyInputEvent,
+    OutputSink, TimerKind,
 };
 use crate::models::{sanitize_context_url, sanitize_window_title, KeyMemoConfig, MemoEntry};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_void};
@@ -51,24 +52,23 @@ type KmKeyDownFn = extern "C" fn(
 type KmMouseDownFn = extern "C" fn(ctx: *mut c_void, x: f64, y: f64);
 type KmAxNotifyFn = extern "C" fn(ctx: *mut c_void);
 
+#[repr(C)]
+struct KmFocusedContextC {
+    pid: i32,
+    is_secure_field: bool,
+    app_name: [c_char; 256],
+    app_bundle_id: [c_char; 256],
+    window_title: [c_char; 512],
+    context_url: [c_char; 1024],
+}
+
 extern "C" {
     fn km_macos_init_workspace_cache();
-    fn km_macos_get_frontmost_app(
-        name_buf: *mut c_char,
-        name_cap: usize,
-        bid_buf: *mut c_char,
-        bid_cap: usize,
-    );
-    fn km_macos_get_frontmost_window_context(
-        title_buf: *mut c_char,
-        title_cap: usize,
-        url_buf: *mut c_char,
-        url_cap: usize,
-    );
+    fn km_macos_front_app_gen() -> u64;
+    fn km_macos_query_focused_context(out: *mut KmFocusedContextC);
     fn km_macos_get_input_source_id(buf: *mut c_char, cap: usize);
     fn km_macos_get_pid_for_bundle(bundle_id: *const c_char) -> i32;
     fn km_macos_is_secure_input_enabled() -> bool;
-    fn km_macos_is_focused_secure_field() -> bool;
     fn km_macos_take_sleep_flag() -> bool;
     fn km_macos_take_lock_flag() -> bool;
     fn km_macos_get_clipboard_string(buf: *mut c_char, cap: usize) -> i32;
@@ -170,12 +170,15 @@ fn pid_for_bundle(bundle_id: &str) -> i32 {
     unsafe { km_macos_get_pid_for_bundle(c.as_ptr()) }
 }
 
-#[derive(Default)]
-struct WindowContextCache {
+#[derive(Clone, Default)]
+struct FocusedContextCache {
     fetched_at: f64,
+    front_app_gen: u64,
+    app_name: String,
     app_bundle_id: String,
     window_title: Option<String>,
     context_url: Option<String>,
+    is_secure_field: bool,
 }
 
 struct MacLiveEnv {
@@ -187,10 +190,9 @@ struct MacLiveEnv {
     window_closed_at: Option<f64>,
     last_notify_refresh: f64,
     timers: HashMap<InternalTimer, f64>,
-    /// Short 80ms cache for `AXFocusedUIElement == AXSecureTextField` fallback check.
-    focused_secure_cache: Cell<(f64, bool)>,
-    /// Short 150ms cache for focused window title & sanitized URL (invalidated on app switch / click).
-    window_ctx_cache: RefCell<WindowContextCache>,
+    /// Unified 60ms cache for live AX-focused app, secure-field state, window title & URL.
+    /// Invalidated immediately on mouse clicks, app activation changes, and focus-changing keys.
+    focused_ctx_cache: RefCell<FocusedContextCache>,
 }
 
 impl MacLiveEnv {
@@ -204,49 +206,58 @@ impl MacLiveEnv {
             window_closed_at: None,
             last_notify_refresh: 0.0,
             timers: HashMap::new(),
-            focused_secure_cache: Cell::new((-1.0, false)),
-            window_ctx_cache: RefCell::new(WindowContextCache {
+            focused_ctx_cache: RefCell::new(FocusedContextCache {
                 fetched_at: -1.0,
                 ..Default::default()
             }),
         }
     }
 
-    fn invalidate_window_context_cache(&self) {
-        self.window_ctx_cache.borrow_mut().fetched_at = -1.0;
+    fn invalidate_focused_context_cache(&self) {
+        self.focused_ctx_cache.borrow_mut().fetched_at = -1.0;
     }
 
-    fn resolve_window_context(&self) -> (Option<String>, Option<String>) {
+    fn resolve_focused_context(&self) -> FocusedContextCache {
         let now = self.now_secs();
-        let bid = self.frontmost_app_bundle_id();
+        let gen = unsafe { km_macos_front_app_gen() };
         {
-            let cache = self.window_ctx_cache.borrow();
-            if cache.fetched_at >= 0.0 && now - cache.fetched_at < 0.15 && cache.app_bundle_id == bid {
-                return (cache.window_title.clone(), cache.context_url.clone());
+            let cache = self.focused_ctx_cache.borrow();
+            if cache.fetched_at >= 0.0 && now - cache.fetched_at < 0.06 && cache.front_app_gen == gen
+            {
+                return cache.clone();
             }
         }
-        let mut title_buf = [0 as c_char; 512];
-        let mut url_buf = [0 as c_char; 1024];
-        unsafe {
-            km_macos_get_frontmost_window_context(
-                title_buf.as_mut_ptr(),
-                title_buf.len(),
-                url_buf.as_mut_ptr(),
-                url_buf.len(),
-            );
-        }
-        let raw_title = cstr_to_string(title_buf.as_ptr());
-        let raw_url = cstr_to_string(url_buf.as_ptr());
-        let window_title = sanitize_window_title(&raw_title);
-        let context_url = sanitize_context_url(&raw_url);
-        {
-            let mut cache = self.window_ctx_cache.borrow_mut();
-            cache.fetched_at = now;
-            cache.app_bundle_id = bid;
-            cache.window_title = window_title.clone();
-            cache.context_url = context_url.clone();
-        }
-        (window_title, context_url)
+        let mut raw = KmFocusedContextC {
+            pid: 0,
+            is_secure_field: false,
+            app_name: [0; 256],
+            app_bundle_id: [0; 256],
+            window_title: [0; 512],
+            context_url: [0; 1024],
+        };
+        unsafe { km_macos_query_focused_context(&mut raw) };
+        let app_name = {
+            let s = cstr_to_string(raw.app_name.as_ptr());
+            if s.is_empty() {
+                "Unknown".to_string()
+            } else {
+                s
+            }
+        };
+        let app_bundle_id = cstr_to_string(raw.app_bundle_id.as_ptr());
+        let window_title = sanitize_window_title(&cstr_to_string(raw.window_title.as_ptr()));
+        let context_url = sanitize_context_url(&cstr_to_string(raw.context_url.as_ptr()));
+        let fresh = FocusedContextCache {
+            fetched_at: now,
+            front_app_gen: gen,
+            app_name,
+            app_bundle_id,
+            window_title,
+            context_url,
+            is_secure_field: raw.is_secure_field,
+        };
+        *self.focused_ctx_cache.borrow_mut() = fresh.clone();
+        fresh
     }
 
     fn now_secs(&self) -> f64 {
@@ -343,15 +354,8 @@ impl EngineEnvironment for MacLiveEnv {
             return true;
         }
         // Fallback for WKWebView / Chromium / Electron password fields that do not set
-        // macOS system Secure Event Input: inspect AXFocusedUIElement subrole (cached 80ms).
-        let now = self.now_secs();
-        let (cached_at, cached_val) = self.focused_secure_cache.get();
-        if cached_at >= 0.0 && now - cached_at < 0.08 {
-            return cached_val;
-        }
-        let ax_secure = unsafe { km_macos_is_focused_secure_field() };
-        self.focused_secure_cache.set((now, ax_secure));
-        ax_secure
+        // macOS system Secure Event Input: inspect AXFocusedUIElement subrole from unified cache.
+        self.resolve_focused_context().is_secure_field
     }
 
     fn is_cjk_ime_active(&self) -> bool {
@@ -360,41 +364,19 @@ impl EngineEnvironment for MacLiveEnv {
     }
 
     fn frontmost_app_name(&self) -> String {
-        let mut name_buf = [0 as c_char; 256];
-        unsafe {
-            km_macos_get_frontmost_app(
-                name_buf.as_mut_ptr(),
-                name_buf.len(),
-                std::ptr::null_mut(),
-                0,
-            );
-            CStr::from_ptr(name_buf.as_ptr())
-                .to_string_lossy()
-                .into_owned()
-        }
+        self.resolve_focused_context().app_name
     }
 
     fn frontmost_app_bundle_id(&self) -> String {
-        let mut bid_buf = [0 as c_char; 256];
-        unsafe {
-            km_macos_get_frontmost_app(
-                std::ptr::null_mut(),
-                0,
-                bid_buf.as_mut_ptr(),
-                bid_buf.len(),
-            );
-            CStr::from_ptr(bid_buf.as_ptr())
-                .to_string_lossy()
-                .into_owned()
-        }
+        self.resolve_focused_context().app_bundle_id
     }
 
     fn frontmost_window_title(&self) -> Option<String> {
-        self.resolve_window_context().0
+        self.resolve_focused_context().window_title
     }
 
     fn frontmost_context_url(&self) -> Option<String> {
-        self.resolve_window_context().1
+        self.resolve_focused_context().context_url
     }
 
     fn clipboard_string(&self) -> Option<String> {
@@ -552,7 +534,17 @@ extern "C" fn on_key_down_trampoline(
             .next()
             .map(|c| c.is_alphabetic() || c == '\'')
             .unwrap_or(false));
+    let focus_changing = is_focus_changing_key(&ev);
+    if focus_changing {
+        rt.env.invalidate_focused_context_cache();
+    }
     rt.sm.handle_key_down(&ev, &mut rt.env, &mut rt.sink);
+    if focus_changing {
+        // The OS processes focus-moving keys (Tab / Esc / Return / ⌘Tab / ⌥Space) AFTER
+        // our CGEventTap callback returns, so clear cache afterward to ensure the very first
+        // keystroke in the new field/panel/window queries live AX focus immediately.
+        rt.env.invalidate_focused_context_cache();
+    }
     if should_refresh_ax && rt.env.is_cjk_ime_active() {
         // Proactively refresh candidate AX snapshot 18ms after keyDown so WeType's
         // async candidate paint / fuzzy rerank is captured before the user presses Space.
@@ -566,9 +558,8 @@ extern "C" fn on_mouse_down_trampoline(ctx: *mut c_void, x: f64, y: f64) {
         return;
     }
     let rt = unsafe { &mut *(ctx as *mut ThreadRuntime) };
-    // Reset focused secure field & window context caches on click (user may have switched chat/tab/password field)
-    rt.env.focused_secure_cache.set((-1.0, false));
-    rt.env.invalidate_window_context_cache();
+    // Reset unified focused context cache on click (user may have switched chat/tab/panel/password field)
+    rt.env.invalidate_focused_context_cache();
     rt.sm
         .handle_mouse_down(Point { x, y }, &mut rt.env, &mut rt.sink);
 }

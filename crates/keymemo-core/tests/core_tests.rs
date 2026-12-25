@@ -858,3 +858,121 @@ fn vault_search_and_markdown_export_include_window_title() {
     assert!(md.contains("`[Google Chrome · 杭州东站附近酒店 - 携程]` 太贵了"));
 }
 
+#[test]
+fn state_machine_splits_non_activating_overlay_like_raycast_and_flushes_pending_english() {
+    let mut env = MockEnv::new();
+    env.is_cjk_ime = true;
+    env.app_name = "Notes".to_string();
+    env.bundle_id = "com.apple.Notes".to_string();
+    env.window_title = Some("Daily Draft".to_string());
+    let mut sink = RecordingSink::default();
+    let mut sm = InputStateMachine::new(KeyMemoConfig::default());
+
+    // 1. Type "abc" in Notes (still sitting in pending_english before 30ms timer fires)
+    for ch in "abc".chars() {
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Other(1), ch.to_string()), &mut env, &mut sink);
+    }
+
+    // 2. Press Opt+Space to summon Raycast (must flush pending_english under Notes FIRST!)
+    let mut opt_space = KeyInputEvent::simple(KeyCode::Space, " ");
+    opt_space.is_alt = true;
+    sm.handle_key_down(&opt_space, &mut env, &mut sink);
+
+    // 3. Focus moves to Raycast floating panel (even though NSWorkspace frontmost stays Notes)
+    env.is_cjk_ime = false;
+    env.app_name = "Raycast".to_string();
+    env.bundle_id = "com.raycast.macos".to_string();
+    env.window_title = Some("Raycast".to_string());
+    for ch in "calc".chars() {
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Other(1), ch.to_string()), &mut env, &mut sink);
+    }
+
+    // 4. Press Escape to dismiss Raycast and return focus to Notes
+    sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Escape, ""), &mut env, &mut sink);
+    env.app_name = "Notes".to_string();
+    env.bundle_id = "com.apple.Notes".to_string();
+    env.window_title = Some("Daily Draft".to_string());
+    for ch in "done".chars() {
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Other(1), ch.to_string()), &mut env, &mut sink);
+    }
+    sm.flush_all("manual", &mut env, &mut sink);
+
+    assert_eq!(sink.flushed.len(), 3);
+    assert_eq!(sink.flushed[0].app_name, "Notes");
+    assert_eq!(sink.flushed[0].edited, "abc");
+    assert_eq!(sink.flushed[1].app_name, "Raycast");
+    assert_eq!(sink.flushed[1].app_bundle_id, "com.raycast.macos");
+    assert_eq!(sink.flushed[1].edited, "calc");
+    assert_eq!(sink.flushed[2].app_name, "Notes");
+    assert_eq!(sink.flushed[2].edited, "done");
+}
+
+#[test]
+fn state_machine_blocks_blacklisted_overlay_and_system_auth_agents() {
+    let mut env = MockEnv::new();
+    env.is_cjk_ime = false;
+    env.app_name = "Notes".to_string();
+    env.bundle_id = "com.apple.Notes".to_string();
+    let mut sink = RecordingSink::default();
+    // Even if user clears custom blacklist, system auth agents must still be skipped unconditionally.
+    let mut cfg = KeyMemoConfig::default();
+    let mut sm = InputStateMachine::new(cfg.clone());
+
+    for ch in "before".chars() {
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Other(1), ch.to_string()), &mut env, &mut sink);
+    }
+
+    // Focus moves to 1Password Quick Access overlay
+    env.app_name = "1Password".to_string();
+    env.bundle_id = "com.1password.1password".to_string();
+    for ch in "bank".chars() {
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Other(1), ch.to_string()), &mut env, &mut sink);
+    }
+
+    // Focus moves to macOS SecurityAgent / CoreAuthUI (even with empty custom blacklist)
+    cfg.excluded_apps.clear();
+    sm.config = cfg;
+    env.app_name = "SecurityAgent".to_string();
+    env.bundle_id = "com.apple.SecurityAgent".to_string();
+    for ch in "adminpass".chars() {
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Other(1), ch.to_string()), &mut env, &mut sink);
+    }
+    env.app_name = "CoreAuthUI".to_string();
+    env.bundle_id = "com.apple.CoreAuthUI".to_string();
+    for ch in "pin".chars() {
+        sm.handle_key_down(&KeyInputEvent::simple(KeyCode::Other(1), ch.to_string()), &mut env, &mut sink);
+    }
+
+    sm.flush_all("manual", &mut env, &mut sink);
+    assert_eq!(sink.flushed.len(), 1);
+    assert_eq!(sink.flushed[0].app_name, "Notes");
+    assert_eq!(sink.flushed[0].edited, "before");
+    assert_eq!(sm.stats.blacklist_skips, 4 + 9 + 3);
+}
+
+#[test]
+fn focus_changing_key_and_system_auth_helpers_cover_key_cases() {
+    use keymemo_core::{is_focus_changing_key, is_system_auth_app};
+
+    assert!(is_focus_changing_key(&KeyInputEvent::simple(KeyCode::Tab, "\t")));
+    assert!(is_focus_changing_key(&KeyInputEvent::simple(KeyCode::Escape, "")));
+    assert!(is_focus_changing_key(&KeyInputEvent::simple(KeyCode::Return, "\r")));
+
+    let mut opt_space = KeyInputEvent::simple(KeyCode::Space, " ");
+    opt_space.is_alt = true;
+    assert!(is_focus_changing_key(&opt_space));
+
+    let mut cmd_tab = KeyInputEvent::simple(KeyCode::Tab, "\t");
+    cmd_tab.is_primary_mod = true;
+    assert!(is_focus_changing_key(&cmd_tab));
+
+    assert!(!is_focus_changing_key(&KeyInputEvent::simple(KeyCode::Other(0), "a")));
+    assert!(!is_focus_changing_key(&KeyInputEvent::simple(KeyCode::Space, " ")));
+    assert!(!is_focus_changing_key(&KeyInputEvent::simple(KeyCode::Backspace, "")));
+
+    assert!(is_system_auth_app("com.apple.SecurityAgent", "SecurityAgent"));
+    assert!(is_system_auth_app("com.apple.CoreAuthUI", "CoreAuthUI"));
+    assert!(!is_system_auth_app("com.raycast.macos", "Raycast"));
+}
+
+

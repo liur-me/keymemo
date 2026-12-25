@@ -12,6 +12,7 @@ static pthread_mutex_t g_cache_lock = PTHREAD_MUTEX_INITIALIZER;
 static char g_front_app_name[256] = "Unknown";
 static char g_front_app_bundle[256] = "";
 static _Atomic int32_t g_front_app_pid = 0;
+static _Atomic uint64_t g_front_app_gen = 1;
 static char g_input_source_id[256] = "";
 static _Atomic bool g_sleep_flag = false;
 static _Atomic bool g_lock_flag = false;
@@ -27,6 +28,7 @@ static void km_refresh_frontmost_locked(NSRunningApplication *app) {
     strlcpy(g_front_app_bundle, bid ? bid : "", sizeof(g_front_app_bundle));
     pthread_mutex_unlock(&g_cache_lock);
     atomic_store(&g_front_app_pid, pid);
+    atomic_fetch_add(&g_front_app_gen, 1);
 }
 
 static void km_refresh_tis_on_main(void) {
@@ -140,15 +142,197 @@ void km_macos_init_workspace_cache(void) {
     }
 }
 
-void km_macos_get_frontmost_app(char *name_buf, size_t name_cap, char *bid_buf, size_t bid_cap) {
+typedef struct {
+    int32_t pid;
+    bool is_secure_field;
+    char app_name[256];
+    char app_bundle_id[256];
+    char window_title[512];
+    char context_url[1024];
+} KmFocusedContextC;
+
+static bool km_is_ime_helper_bundle(NSString *bid) {
+    if (!bid || bid.length == 0) return false;
+    NSString *lower = [bid lowercaseString];
+    return [lower containsString:@"inputmethod"]
+        || [lower hasPrefix:@"com.apple.inputmethod"]
+        || [lower isEqualToString:@"com.apple.textinputmenuagent"]
+        || [lower isEqualToString:@"com.apple.textinputuiservice"];
+}
+
+static void km_extract_window_title_and_url(
+    AXUIElementRef winEl,
+    char *title_buf,
+    size_t title_cap,
+    char *url_buf,
+    size_t url_cap
+) {
+    if (!winEl) return;
+    if (title_buf && title_cap > 0 && title_buf[0] == '\0') {
+        CFTypeRef tRef = NULL;
+        if (AXUIElementCopyAttributeValue(winEl, kAXTitleAttribute, &tRef) == kAXErrorSuccess &&
+            tRef && CFGetTypeID(tRef) == CFStringGetTypeID()) {
+            NSString *t = (__bridge NSString *)tRef;
+            if (t.UTF8String) {
+                strlcpy(title_buf, t.UTF8String, title_cap);
+            }
+        }
+        if (tRef) CFRelease(tRef);
+    }
+    if (url_buf && url_cap > 0 && url_buf[0] == '\0') {
+        CFTypeRef dRef = NULL;
+        if (AXUIElementCopyAttributeValue(winEl, kAXDocumentAttribute, &dRef) == kAXErrorSuccess &&
+            dRef && CFGetTypeID(dRef) == CFStringGetTypeID()) {
+            NSString *d = (__bridge NSString *)dRef;
+            if (d.UTF8String) {
+                strlcpy(url_buf, d.UTF8String, url_cap);
+            }
+        }
+        if (dRef) CFRelease(dRef);
+    }
+}
+
+uint64_t km_macos_front_app_gen(void) {
+    return atomic_load(&g_front_app_gen);
+}
+
+void km_macos_query_focused_context(KmFocusedContextC *out) {
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+
+    // Seed with NSWorkspace frontmost application cache as fallback.
     pthread_mutex_lock(&g_cache_lock);
+    strlcpy(out->app_name, g_front_app_name, sizeof(out->app_name));
+    strlcpy(out->app_bundle_id, g_front_app_bundle, sizeof(out->app_bundle_id));
+    pthread_mutex_unlock(&g_cache_lock);
+    out->pid = atomic_load(&g_front_app_pid);
+
+    @autoreleasepool {
+        AXUIElementRef sysWide = AXUIElementCreateSystemWide();
+        AXUIElementRef focusedEl = NULL;
+        if (sysWide) {
+            CFTypeRef focusedRef = NULL;
+            if (AXUIElementCopyAttributeValue(sysWide, kAXFocusedUIElementAttribute, &focusedRef) == kAXErrorSuccess &&
+                focusedRef) {
+                focusedEl = (AXUIElementRef)focusedRef;
+            } else if (focusedRef) {
+                CFRelease(focusedRef);
+            }
+        }
+
+        // Check AXSecureTextField subrole on the live focused element.
+        if (focusedEl) {
+            CFTypeRef subroleRef = NULL;
+            if (AXUIElementCopyAttributeValue(focusedEl, kAXSubroleAttribute, &subroleRef) == kAXErrorSuccess &&
+                subroleRef && CFGetTypeID(subroleRef) == CFStringGetTypeID()) {
+                NSString *subrole = (__bridge NSString *)subroleRef;
+                if ([subrole isEqualToString:@"AXSecureTextField"]) {
+                    out->is_secure_field = true;
+                }
+            }
+            if (subroleRef) CFRelease(subroleRef);
+        }
+
+        // Resolve the TRUE keyboard-focused PID (handles non-activating LSUIElement panels
+        // such as Raycast, Spotlight, Alfred, 1Password Quick Access, and SecurityAgent).
+        pid_t axPid = 0;
+        if (focusedEl) {
+            if (AXUIElementGetPid(focusedEl, &axPid) != kAXErrorSuccess) {
+                axPid = 0;
+            }
+        }
+        if (axPid <= 0 && sysWide) {
+            CFTypeRef appRef = NULL;
+            if (AXUIElementCopyAttributeValue(sysWide, kAXFocusedApplicationAttribute, &appRef) == kAXErrorSuccess &&
+                appRef) {
+                if (AXUIElementGetPid((AXUIElementRef)appRef, &axPid) != kAXErrorSuccess) {
+                    axPid = 0;
+                }
+            }
+            if (appRef) CFRelease(appRef);
+        }
+        if (sysWide) CFRelease(sysWide);
+
+        if (axPid > 0 && (int32_t)axPid != out->pid) {
+            NSRunningApplication *axApp = [NSRunningApplication runningApplicationWithProcessIdentifier:axPid];
+            if (axApp && !km_is_ime_helper_bundle(axApp.bundleIdentifier)) {
+                const char *name = axApp.localizedName ? axApp.localizedName.UTF8String : NULL;
+                const char *bid = axApp.bundleIdentifier ? axApp.bundleIdentifier.UTF8String : NULL;
+                if ((name && name[0] != '\0') || (bid && bid[0] != '\0')) {
+                    out->pid = (int32_t)axPid;
+                    strlcpy(out->app_name, (name && name[0] != '\0') ? name : (bid ? bid : "Unknown"), sizeof(out->app_name));
+                    strlcpy(out->app_bundle_id, bid ? bid : "", sizeof(out->app_bundle_id));
+                }
+            }
+        }
+
+        // Prefer the focused element's own enclosing window (crucial for floating panels
+        // that do not expose kAXMainWindowAttribute), only when it belongs to the resolved app.
+        if (focusedEl) {
+            if ((int32_t)axPid == out->pid) {
+                CFTypeRef winRef = NULL;
+                if (AXUIElementCopyAttributeValue(focusedEl, kAXWindowAttribute, &winRef) == kAXErrorSuccess &&
+                    winRef) {
+                    km_extract_window_title_and_url(
+                        (AXUIElementRef)winRef,
+                        out->window_title,
+                        sizeof(out->window_title),
+                        out->context_url,
+                        sizeof(out->context_url)
+                    );
+                    CFRelease(winRef);
+                }
+            }
+            CFRelease(focusedEl);
+        }
+
+        // Fallback to application-level focused/main window for the resolved PID.
+        if (out->pid > 0 && (out->window_title[0] == '\0' || out->context_url[0] == '\0')) {
+            AXUIElementRef appEl = AXUIElementCreateApplication((pid_t)out->pid);
+            if (appEl) {
+                CFTypeRef winRef = NULL;
+                AXError err = AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute, &winRef);
+                if (err != kAXErrorSuccess || !winRef) {
+                    if (winRef) { CFRelease(winRef); winRef = NULL; }
+                    err = AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute, &winRef);
+                }
+                if (err != kAXErrorSuccess || !winRef) {
+                    if (winRef) { CFRelease(winRef); winRef = NULL; }
+                    CFTypeRef winsRef = NULL;
+                    if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess &&
+                        winsRef && CFGetTypeID(winsRef) == CFArrayGetTypeID()) {
+                        NSArray *wins = (__bridge NSArray *)winsRef;
+                        if (wins.count > 0) {
+                            winRef = CFRetain((__bridge CFTypeRef)wins.firstObject);
+                        }
+                    }
+                    if (winsRef) CFRelease(winsRef);
+                }
+                CFRelease(appEl);
+                if (winRef) {
+                    km_extract_window_title_and_url(
+                        (AXUIElementRef)winRef,
+                        out->window_title,
+                        sizeof(out->window_title),
+                        out->context_url,
+                        sizeof(out->context_url)
+                    );
+                    CFRelease(winRef);
+                }
+            }
+        }
+    }
+}
+
+void km_macos_get_frontmost_app(char *name_buf, size_t name_cap, char *bid_buf, size_t bid_cap) {
+    KmFocusedContextC ctx;
+    km_macos_query_focused_context(&ctx);
     if (name_buf && name_cap > 0) {
-        strlcpy(name_buf, g_front_app_name, name_cap);
+        strlcpy(name_buf, ctx.app_name, name_cap);
     }
     if (bid_buf && bid_cap > 0) {
-        strlcpy(bid_buf, g_front_app_bundle, bid_cap);
+        strlcpy(bid_buf, ctx.app_bundle_id, bid_cap);
     }
-    pthread_mutex_unlock(&g_cache_lock);
 }
 
 void km_macos_get_frontmost_window_context(
@@ -157,61 +341,13 @@ void km_macos_get_frontmost_window_context(
     char *url_buf,
     size_t url_cap
 ) {
-    if (title_buf && title_cap > 0) title_buf[0] = '\0';
-    if (url_buf && url_cap > 0) url_buf[0] = '\0';
-
-    int32_t pid = atomic_load(&g_front_app_pid);
-    if (pid <= 0) return;
-
-    @autoreleasepool {
-        AXUIElementRef appEl = AXUIElementCreateApplication((pid_t)pid);
-        if (!appEl) return;
-
-        CFTypeRef winRef = NULL;
-        AXError err = AXUIElementCopyAttributeValue(appEl, kAXFocusedWindowAttribute, &winRef);
-        if (err != kAXErrorSuccess || !winRef) {
-            if (winRef) { CFRelease(winRef); winRef = NULL; }
-            err = AXUIElementCopyAttributeValue(appEl, kAXMainWindowAttribute, &winRef);
-        }
-        if (err != kAXErrorSuccess || !winRef) {
-            if (winRef) { CFRelease(winRef); winRef = NULL; }
-            CFTypeRef winsRef = NULL;
-            if (AXUIElementCopyAttributeValue(appEl, kAXWindowsAttribute, &winsRef) == kAXErrorSuccess &&
-                winsRef && CFGetTypeID(winsRef) == CFArrayGetTypeID()) {
-                NSArray *wins = (__bridge NSArray *)winsRef;
-                if (wins.count > 0) {
-                    winRef = CFRetain((__bridge CFTypeRef)wins.firstObject);
-                }
-            }
-            if (winsRef) CFRelease(winsRef);
-        }
-        CFRelease(appEl);
-        if (!winRef) return;
-
-        AXUIElementRef winEl = (AXUIElementRef)winRef;
-        if (title_buf && title_cap > 0) {
-            CFTypeRef tRef = NULL;
-            if (AXUIElementCopyAttributeValue(winEl, kAXTitleAttribute, &tRef) == kAXErrorSuccess &&
-                tRef && CFGetTypeID(tRef) == CFStringGetTypeID()) {
-                NSString *t = (__bridge NSString *)tRef;
-                if (t.UTF8String) {
-                    strlcpy(title_buf, t.UTF8String, title_cap);
-                }
-            }
-            if (tRef) CFRelease(tRef);
-        }
-        if (url_buf && url_cap > 0) {
-            CFTypeRef dRef = NULL;
-            if (AXUIElementCopyAttributeValue(winEl, kAXDocumentAttribute, &dRef) == kAXErrorSuccess &&
-                dRef && CFGetTypeID(dRef) == CFStringGetTypeID()) {
-                NSString *d = (__bridge NSString *)dRef;
-                if (d.UTF8String) {
-                    strlcpy(url_buf, d.UTF8String, url_cap);
-                }
-            }
-            if (dRef) CFRelease(dRef);
-        }
-        CFRelease(winRef);
+    KmFocusedContextC ctx;
+    km_macos_query_focused_context(&ctx);
+    if (title_buf && title_cap > 0) {
+        strlcpy(title_buf, ctx.window_title, title_cap);
+    }
+    if (url_buf && url_cap > 0) {
+        strlcpy(url_buf, ctx.context_url, url_cap);
     }
 }
 

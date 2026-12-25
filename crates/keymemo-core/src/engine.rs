@@ -171,6 +171,25 @@ pub fn is_self_app(bundle_id: &str, app_name: &str) -> bool {
         || app_name.eq_ignore_ascii_case("keymemo-desktop")
 }
 
+/// Unconditionally excludes OS-level authentication dialogs (keychain / Touch ID /
+/// admin password overlays) that may appear as non-activating panels.
+pub fn is_system_auth_app(bundle_id: &str, app_name: &str) -> bool {
+    bundle_id.eq_ignore_ascii_case("com.apple.SecurityAgent")
+        || bundle_id.eq_ignore_ascii_case("com.apple.CoreAuthUI")
+        || bundle_id.eq_ignore_ascii_case("com.apple.LocalAuthentication.UIAgent")
+        || app_name.eq_ignore_ascii_case("SecurityAgent")
+        || app_name.eq_ignore_ascii_case("CoreAuthUI")
+}
+
+/// Returns true if a key event can move keyboard focus between fields, tabs,
+/// windows, or non-activating floating panels (e.g., Tab, Esc, Return, ⌘Tab, ⌥Space).
+pub fn is_focus_changing_key(event: &KeyInputEvent) -> bool {
+    event.is_primary_mod
+        || event.is_ctrl
+        || event.is_alt
+        || matches!(event.key, KeyCode::Tab | KeyCode::Escape | KeyCode::Return)
+}
+
 pub fn cn_punct_for(s: &str) -> Option<&'static str> {
     match s {
         "," => Some("，"),
@@ -751,6 +770,7 @@ impl InputStateMachine {
             .map(|t| self.config.is_title_excluded(t))
             .unwrap_or(false);
         if is_self_app(&bundle_id, &app_name)
+            || is_system_auth_app(&bundle_id, &app_name)
             || self.config.is_app_excluded(&bundle_id, &app_name)
             || title_excluded
         {
@@ -797,7 +817,11 @@ impl InputStateMachine {
                         self.emit_edit_shortcut("⌘V", None, env, sink);
                     }
                 }
-                _ => {}
+                _ => {
+                    // Non-editing shortcuts (e.g. ⌘Tab, ⌘Space, ⌘W, ⌘1..9) often switch
+                    // focus/app; flush pending English letters under the current app first.
+                    self.flush_pending_english_now(env, sink);
+                }
             }
             return;
         }
@@ -808,11 +832,16 @@ impl InputStateMachine {
                 self.stats.edits += 1;
                 self.last_digit_commit = None;
                 self.emit_edit("opt_backspace", env, sink);
+            } else {
+                // Global launcher hotkeys (e.g. ⌥Space for Raycast/Alfred) move focus
+                // without activating a new app; flush pending letters before focus leaves.
+                self.flush_pending_english_now(env, sink);
             }
             return;
         }
 
         if event.is_ctrl {
+            self.flush_pending_english_now(env, sink);
             return;
         }
 
@@ -1036,6 +1065,7 @@ impl InputStateMachine {
             .map(|t| self.config.is_title_excluded(t))
             .unwrap_or(false);
         if is_self_app(&bundle_id, &app_name)
+            || is_system_auth_app(&bundle_id, &app_name)
             || self.config.is_app_excluded(&bundle_id, &app_name)
             || title_excluded
         {
