@@ -46,7 +46,42 @@ const icon = (name: string, width = 16) =>
   `<svg width="${width}" height="${width}" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name] || ""}"/></svg>`;
 
 const seal =
-  '<svg class="seal" aria-hidden="true" viewBox="0 0 48 48"><path fill="currentColor" d="M39 3Q46 3 46 11L45 38Q45 45 37 45L9 46Q2 46 2 38L3 10Q3 3 10 3Z"/><path fill="#fff8ef" d="M9 14q7-1 14 6v18q-5-6-14-6zm16 6q5-6 14-6v18q-9 0-14 6z"/><circle fill="#fff8ef" cx="24" cy="12" r="4.3"/></svg>';
+  '<svg class="seal" aria-hidden="true" viewBox="0 0 48 48"><defs><linearGradient id="kmLL" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#85D8FF"/><stop offset="100%" stop-color="#2E9BFF"/></linearGradient><linearGradient id="kmRL" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#0E56E0"/><stop offset="100%" stop-color="#2F90FF"/></linearGradient><linearGradient id="kmLD" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#76CEFF" stop-opacity=".93"/><stop offset="100%" stop-color="#2286FA" stop-opacity=".94"/></linearGradient><linearGradient id="kmRD" x1="1" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#69C5FF" stop-opacity=".93"/><stop offset="100%" stop-color="#1876F2" stop-opacity=".93"/></linearGradient></defs><rect x="2" y="2" width="44" height="44" rx="11" fill="#FFFFFF" stroke="rgba(22,68,156,.12)" stroke-width="1"/><path d="M9.5 16.5L18.2 22.8v9.4q0 .8-.7 1.2l-6.8 3.9q-1.2.6-1.2-.6Z" fill="url(#kmLL)"/><path d="M38.5 16.5L29.8 22.8v9.4q0 .8.7 1.2l6.8 3.9q1.2.6 1.2-.6Z" fill="url(#kmRL)"/><path d="M9.9 15.4q-.6.8.1 1.5l13 12.6q1 .9 2 0l3.2-3q.5-.5 0-1L15.4 13q-1-.9-2.2-.2l-3.3 2.6Z" fill="url(#kmLD)"/><path d="M38.1 15.4q.6.8-.1 1.5l-13 12.6q-1 .9-2 0l-3.2-3q-.5-.5 0-1L32.6 13q1-.9 2.2-.2l3.3 2.6Z" fill="url(#kmRD)"/></svg>';
+
+const EMPTY_DAY_STICKERS: { svg: string; label: string }[] = [
+  {
+    label: "没碰电脑",
+    svg: '<svg viewBox="0 0 40 40" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="19" cy="22" r="11" fill="var(--surface-tint)" stroke="currentColor"/><path d="M14 21q2 2 4 0M21 21q2 2 4 0M17.5 26.2q1.5 1.2 3 0"/><path d="M28 11h5l-5 5h5" stroke-width="1.4"/><path d="M32 7h3l-3 3h3" stroke-width="1.2"/></svg>',
+  },
+  {
+    label: "离线摸鱼",
+    svg: '<svg viewBox="0 0 40 40" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 17h15v10a6 6 0 0 1-6 6h-3a6 6 0 0 1-6-6V17Z" fill="var(--surface-tint)"/><path d="M25 19h3.5a3.5 3.5 0 0 1 0 7H25"/><path d="M14.5 12q1-2 0-4M19.5 12q1-2 0-4" stroke-width="1.4"/><path d="M14.5 23.5h.1M20.5 23.5h.1M16.2 26.2q1.3 1.2 2.6 0"/></svg>',
+  },
+  {
+    label: "放空一天",
+    svg: '<svg viewBox="0 0 40 40" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 29h17a6 6 0 0 0 .8-11.9A8 8 0 0 0 14.3 15a5.8 5.8 0 0 0-2.3 14Z" fill="var(--surface-tint)"/><circle cx="17" cy="22" r="1" fill="currentColor"/><circle cx="23.5" cy="22" r="1" fill="currentColor"/><path d="M19.2 24.8q1.2.9 2.4 0"/></svg>',
+  },
+  {
+    label: "出门歇着",
+    svg: '<svg viewBox="0 0 40 40" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="20" cy="20" r="8" fill="var(--surface-tint)"/><path d="M20 7v2.5M20 30.5V33M7 20h2.5M30.5 20H33M10.8 10.8l1.8 1.8M27.4 27.4l1.8 1.8M29.2 10.8l-1.8 1.8M12.6 27.4l-1.8 1.8" stroke-width="1.4"/><path d="M16.8 19.2q1-1.2 2 0M21.2 19.2q1-1.2 2 0M18 22.8q2 1.6 4 0"/></svg>',
+  },
+  {
+    label: "键盘放假",
+    svg: '<svg viewBox="0 0 40 40" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7" y="12" width="26" height="19" rx="5" fill="var(--surface-tint)"/><rect x="11" y="15" width="18" height="12" rx="3" stroke-width="1.2"/><path d="M15.5 20.5q1.2 1.3 2.4 0M22.1 20.5q1.2 1.3 2.4 0M18.6 23.5h2.8"/></svg>',
+  },
+  {
+    label: "线下生活",
+    svg: '<svg viewBox="0 0 40 40" width="30" height="30" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="20" cy="21" r="10.5" fill="var(--surface-tint)"/><path d="M15.2 19.5q1.3-1.6 2.6 0M22.2 19.5q1.3-1.6 2.6 0M16.5 24.2q3.5 3 7 0"/><path d="M12 13l-2-3M28 13l2-3" stroke-width="1.4"/></svg>',
+  },
+];
+
+function emptyDaySticker(dayKey: string): { svg: string; label: string } {
+  let hash = 0;
+  for (let i = 0; i < dayKey.length; i++) {
+    hash = (hash * 31 + dayKey.charCodeAt(i)) >>> 0;
+  }
+  return EMPTY_DAY_STICKERS[hash % EMPTY_DAY_STICKERS.length];
+}
 
 const esc = (s: string) =>
   s
@@ -124,6 +159,8 @@ let overview: AppOverview | null = null;
 let view: "journal" | "month" = "journal";
 let activePeriod: DigestPeriod = "day";
 let activeTag = ""; // "" = all
+let sidebarQuery = "";
+let sidebarComposing = false;
 let selectedDayKey = todayKey();
 let selectedDigestKey = ""; // for week/month/year
 let calendarYear = new Date().getFullYear();
@@ -339,6 +376,7 @@ interface SidebarEntry {
   group: string;
   dateLabel: string;
   title: string;
+  searchBlob: string;
   hasDigest: boolean;
   tags: string[];
   entryCount?: number;
@@ -349,6 +387,7 @@ function buildSidebarItems(period: DigestPeriod): SidebarEntry[] {
   for (const d of allDigests) {
     if (d.period === period) digestByKey.set(d.periodKey, d);
   }
+  const q = sidebarQuery.trim().toLowerCase();
 
   if (period === "day") {
     const daySummaryMap = new Map(days.map((d) => [d.dayKey, d]));
@@ -364,54 +403,53 @@ function buildSidebarItems(period: DigestPeriod): SidebarEntry[] {
         const dg = digestByKey.get(key);
         const sum = daySummaryMap.get(key);
         const { year, month, day, weekdayShort } = parseDayKey(key);
+        const dateLabel = key === today ? `今天 · ${month}/${day}` : `${month}/${day} ${weekdayShort}`;
+        const title = dg?.title || (key === today ? "今日记录中" : sum ? `${sum.entryCount} 段原记` : "空白日");
+        const tags = dg?.tags ?? [];
+        const searchBlob = `${key} ${dateLabel} ${title} ${tags.join(" ")} ${dg?.content ?? ""} ${(sum?.apps ?? []).join(" ")}`.toLowerCase();
         return {
           key,
           group: `${year} 年 ${month} 月`,
-          dateLabel: key === today ? `今天 · ${month}/${day}` : `${month}/${day} ${weekdayShort}`,
-          title: dg?.title || (key === today ? "今日记录中" : sum ? `${sum.entryCount} 段原记` : "空白日"),
+          dateLabel,
+          title,
+          searchBlob,
           hasDigest: Boolean(dg),
-          tags: dg?.tags ?? [],
+          tags,
           entryCount: sum?.entryCount,
         };
       })
-      .filter((item) => !activeTag || item.tags.includes(activeTag));
+      .filter((item) => (!activeTag || item.tags.includes(activeTag)) && (!q || item.searchBlob.includes(q)));
   }
 
   const sorted = Array.from(digestByKey.values()).sort((a, b) => b.periodKey.localeCompare(a.periodKey));
   return sorted
     .map((dg) => {
+      let group = "年度手记";
+      let dateLabel = `${dg.periodKey} 年`;
+      let title = dg.title || `${dg.periodKey} 年度整理`;
       if (period === "week") {
         const [y, w] = dg.periodKey.split("-W");
-        return {
-          key: dg.periodKey,
-          group: `${y} 年`,
-          dateLabel: `第 ${Number(w)} 周 · ${formatWeekSpan(dg.periodKey)}`,
-          title: dg.title || dg.periodKey,
-          hasDigest: true,
-          tags: dg.tags,
-        };
-      }
-      if (period === "month") {
+        group = `${y} 年`;
+        dateLabel = `第 ${Number(w)} 周 · ${formatWeekSpan(dg.periodKey)}`;
+        title = dg.title || dg.periodKey;
+      } else if (period === "month") {
         const [y, m] = dg.periodKey.split("-");
-        return {
-          key: dg.periodKey,
-          group: `${y} 年`,
-          dateLabel: `${Number(m)} 月`,
-          title: dg.title || dg.periodKey,
-          hasDigest: true,
-          tags: dg.tags,
-        };
+        group = `${y} 年`;
+        dateLabel = `${Number(m)} 月`;
+        title = dg.title || dg.periodKey;
       }
+      const searchBlob = `${dg.periodKey} ${dateLabel} ${title} ${dg.tags.join(" ")} ${dg.content}`.toLowerCase();
       return {
         key: dg.periodKey,
-        group: "年度手记",
-        dateLabel: `${dg.periodKey} 年`,
-        title: dg.title || `${dg.periodKey} 年度整理`,
+        group,
+        dateLabel,
+        title,
+        searchBlob,
         hasDigest: true,
         tags: dg.tags,
       };
     })
-    .filter((item) => !activeTag || item.tags.includes(activeTag));
+    .filter((item) => (!activeTag || item.tags.includes(activeTag)) && (!q || item.searchBlob.includes(q)));
 }
 
 function collectPeriodTags(period: DigestPeriod): string[] {
@@ -628,6 +666,41 @@ function renderPermissionBar(): string {
   </div>`;
 }
 
+function renderSidebarRowsHtml(items: SidebarEntry[]): string {
+  const currentKey = currentItemKey();
+  const q = sidebarQuery.trim();
+  let lastGroup = "";
+  const hitHeader =
+    q && items.length
+      ? `<div class="sidebar-match-meta">找到 ${items.length} 条匹配</div>`
+      : "";
+  const rowsHtml = items
+    .map((it) => {
+      const groupHtml =
+        it.group !== lastGroup ? `<div class="sidebar-group-title">${esc(it.group)}</div>` : "";
+      lastGroup = it.group;
+      const isSelected = it.key === currentKey;
+      return `${groupHtml}${btn(
+        `select-item:${activePeriod}:${it.key}`,
+        `${it.dateLabel} · ${it.title}`,
+        `<div class="index-item-top"><span>${esc(it.dateLabel)}</span></div><div class="index-item-title">${esc(it.title)}</div>`,
+        `index-item ${isSelected ? "active" : ""}`
+      )}`;
+    })
+    .join("");
+
+  if (!rowsHtml) {
+    return `<div class="sidebar-empty">${
+      q
+        ? `没有找到包含「${esc(q)}」的${periodLabel(activePeriod)}`
+        : activeTag
+          ? `当前没有带「#${esc(activeTag)}」的${periodLabel(activePeriod)}`
+          : `还没有${periodLabel(activePeriod)}`
+    }</div>`;
+  }
+  return hitHeader + rowsHtml;
+}
+
 function renderSidebarHtml(items: SidebarEntry[]): string {
   const counts = new Map<DigestPeriod, number>();
   for (const m of PERIOD_META) counts.set(m.id, 0);
@@ -644,6 +717,12 @@ function renderSidebarHtml(items: SidebarEntry[]): string {
       `role="tab" aria-selected="${activePeriod === m.id}"`
     );
   }).join("")}</div>`;
+
+  const searchHtml = `<div class="sidebar-search">
+    ${icon("search", 14)}
+    <input id="sidebar-q" type="text" value="${esc(sidebarQuery)}" placeholder="检索标题、正文或日期…" aria-label="检索左侧目录" autocomplete="off" />
+    <button type="button" class="sidebar-q-clear${sidebarQuery ? " show" : ""}" id="sidebar-q-clear" data-act="clear-sidebar-q" title="清空检索" aria-label="清空检索">${icon("close", 12)}</button>
+  </div>`;
 
   const tags = collectPeriodTags(activePeriod);
   if (activeTag && !tags.includes(activeTag)) activeTag = "";
@@ -665,34 +744,9 @@ function renderSidebarHtml(items: SidebarEntry[]): string {
         .join("")}</div>`
     : "";
 
-  const currentKey = currentItemKey();
-  let lastGroup = "";
-  const rowsHtml = items
-    .map((it) => {
-      const groupHtml =
-        it.group !== lastGroup ? `<div class="sidebar-group-title">${esc(it.group)}</div>` : "";
-      lastGroup = it.group;
-      const isSelected = it.key === currentKey;
-      return `${groupHtml}${btn(
-        `select-item:${activePeriod}:${it.key}`,
-        `${it.dateLabel} · ${it.title}`,
-        `<div class="index-item-top"><span>${esc(it.dateLabel)}</span></div><div class="index-item-title">${esc(it.title)}</div>`,
-        `index-item ${isSelected ? "active" : ""}`
-      )}`;
-    })
-    .join("");
-
-  const listContent =
-    rowsHtml ||
-    `<div class="sidebar-empty">${
-      activeTag
-        ? `当前没有带「#${esc(activeTag)}」的${periodLabel(activePeriod)}`
-        : `还没有${periodLabel(activePeriod)}`
-    }</div>`;
-
   return `<aside class="sidebar">
-    <div class="sidebar-top">${scaleHtml}${tagBarHtml}</div>
-    <div class="sidebar-list" id="sidebar-list">${listContent}</div>
+    <div class="sidebar-top">${scaleHtml}${searchHtml}${tagBarHtml}</div>
+    <div class="sidebar-list" id="sidebar-list">${renderSidebarRowsHtml(items)}</div>
   </aside>`;
 }
 
@@ -940,20 +994,33 @@ function renderReaderHtml(items: SidebarEntry[]): string {
           .join("")}</div>`
       : "";
 
+  const hasNoDayData = activePeriod === "day" && !dg && dayEntries.length === 0;
+  const sticker = hasNoDayData && !isToday ? emptyDaySticker(key) : null;
   const bodyHtml = dg
     ? `<div class="md-body">${renderSafeMarkdown(dg.content)}</div>`
-    : `<div class="no-digest-box">
-        <div>${isToday ? "今天还在持续记录中，等今天结束后可通过外部 AI 整理成手记。" : "这一天还没有整理手记，你依然可以浏览下方全部原始记录，或用 CLI 随时整理。"}</div>
-        ${
-          !isToday
-            ? `<div class="no-digest-cli">${esc(digestCliSample("day", key))}</div>
-               <div>${btn("copy-digest-cli", "复制整理命令", icon("copy", 14) + "复制整理命令", "ghost-btn")}</div>`
-            : ""
-        }
-      </div>`;
+    : sticker
+      ? `<div class="empty-day-card">
+          <div class="empty-day-art">${sticker.svg}</div>
+          <h3>${esc(sticker.label)} · 这一天没有记录</h3>
+          <p>那天大概没碰这台电脑，或者处于暂停记录状态，安心留白就好。</p>
+          ${btn("view:month", "返回月历", "返回月历翻看其他日子", "ghost-btn")}
+        </div>`
+      : `<div class="no-digest-box">
+          <div>${isToday ? "今天还在持续记录中，等今天结束后可通过外部 AI 整理成手记。" : "这一天还没有整理手记，你依然可以浏览下方全部原始记录，或用 CLI 随时整理。"}</div>
+          ${
+            !isToday
+              ? `<div class="no-digest-cli">${esc(digestCliSample("day", key))}</div>
+                 <div>${btn("copy-digest-cli", "复制整理命令", icon("copy", 14) + "复制整理命令", "ghost-btn")}</div>`
+              : ""
+          }
+        </div>`;
 
   const footerHtml =
-    activePeriod === "day" ? renderRawSectionHtml(Boolean(dg)) : renderDrilldownHtml(activePeriod, key);
+    activePeriod === "day"
+      ? hasNoDayData && !isToday
+        ? ""
+        : renderRawSectionHtml(Boolean(dg))
+      : renderDrilldownHtml(activePeriod, key);
 
   return `<div class="reader-scroll" id="reader-scroll"><div class="reader-canvas">
     ${permHtml}
@@ -971,7 +1038,7 @@ function renderJournal(preserveSidebarScroll = false, preserveReaderScroll = fal
 
   const items = buildSidebarItems(activePeriod);
   if (activePeriod === "day") {
-    if (items.length && !items.some((it) => it.key === selectedDayKey)) {
+    if (!selectedDayKey && items.length) {
       selectedDayKey = items[0].key;
     }
   } else {
@@ -1012,6 +1079,18 @@ function renderMonth(): void {
   const monthKey = `${calendarYear}-${String(calendarMonth).padStart(2, "0")}`;
   const monthDigest = findDigest("month", monthKey);
 
+  let activeDayCount = 0;
+  let monthEntryTotal = 0;
+  let monthDigestCount = 0;
+  for (let d = 1; d <= daysInMonth; d++) {
+    const key = `${monthKey}-${String(d).padStart(2, "0")}`;
+    const sum = summaryMap.get(key);
+    const dg = findDigest("day", key);
+    if (sum || dg) activeDayCount++;
+    if (sum) monthEntryTotal += sum.entryCount;
+    if (dg) monthDigestCount++;
+  }
+
   const blanksStart = '<div class="cal-blank"></div>'.repeat(leadingBlanks);
   const blanksEnd = '<div class="cal-blank"></div>'.repeat(trailingBlanks);
 
@@ -1022,32 +1101,55 @@ function renderMonth(): void {
     const dg = findDigest("day", key);
     const preview = dg?.title || dayPreviewCache.get(key);
     const active = Boolean(sum || dg);
+    const isFuture = key > today;
+    const isPastEmpty = !active && !isFuture && key < today;
+    const isBusy = Boolean(sum && sum.entryCount >= 120);
+
     const cls = [
       "cal-cell",
       key === today ? "now" : "",
       key === selectedDayKey ? "current" : "",
       !active ? "blank" : "",
+      isPastEmpty ? "empty-past" : "",
+      isFuture ? "future" : "",
       dg ? "has-digest" : "",
+      isBusy ? "busy" : "",
     ]
       .filter(Boolean)
       .join(" ");
 
-    const dots = dg
-      ? '<span class="cal-dots"><i class="cal-dot"></i></span>'
-      : sum
-        ? '<span class="cal-dots"><i class="cal-dot raw-only"></i></span>'
+    const countBadge = sum
+      ? `<span class="cal-count">${sum.entryCount} 段</span>`
+      : key === today
+        ? '<span class="cal-count today-tag">今天</span>'
         : "";
 
-    const snippet = preview
-      ? `<span class="cal-snippet">${esc(preview)}</span>`
-      : sum
-        ? `<span class="cal-snippet">${sum.entryCount} 段原记</span>`
-        : "";
+    let midHtml = "";
+    if (active) {
+      const snippet = preview
+        ? `<span class="cal-snippet">${esc(preview)}</span>`
+        : sum
+          ? `<span class="cal-snippet">${sum.entryCount} 段原记</span>`
+          : "";
+      const tagsHtml =
+        dg && dg.tags.length
+          ? `<div class="cal-tags">${dg.tags
+              .slice(0, 2)
+              .map((t) => `<span class="cal-tag">#${esc(t)}</span>`)
+              .join("")}</div>`
+          : "";
+      midHtml = `<div class="cal-body">${snippet}</div>${tagsHtml}`;
+    } else if (isPastEmpty) {
+      const st = emptyDaySticker(key);
+      midHtml = `<div class="cal-empty-fill" title="${esc(st.label)}">${st.svg}<span>${esc(st.label)}</span></div>`;
+    } else if (key === today) {
+      midHtml = `<div class="cal-empty-fill today-wait"><span>等待今天的第一段字…</span></div>`;
+    }
 
     return btn(
       `jump-day:${key}`,
       `${calendarYear} 年 ${calendarMonth} 月 ${d} 日`,
-      `<div class="cal-cell-top"><span class="cal-day-num">${d}</span>${dots}</div>${snippet}`,
+      `<div class="cal-cell-top"><span class="cal-day-num">${d}</span>${countBadge}</div>${midHtml}`,
       cls
     );
   }).join("");
@@ -1061,14 +1163,22 @@ function renderMonth(): void {
       )
     : "";
 
+  const pulseText =
+    activeDayCount > 0
+      ? `记录 ${activeDayCount} 天 · ${monthEntryTotal.toLocaleString("zh-CN")} 段原记${monthDigestCount ? ` · ${monthDigestCount} 篇手记` : ""}`
+      : "这个月还没有记录";
+
   page.innerHTML = `<div class="month-scroll"><div class="month-wrap">
     <div class="month-head">
-      <div class="month-title-group">
-        <h1>${calendarMonth} 月<small>${calendarYear}</small></h1>
-        <div class="month-nav-btns">
-          ${ib("prev-month", "上个月", "prev")}
-          ${ib("next-month", "下个月", "next")}
+      <div class="month-title-stack">
+        <div class="month-title-group">
+          <h1>${calendarMonth} 月<small>${calendarYear}</small></h1>
+          <div class="month-nav-btns">
+            ${ib("prev-month", "上个月", "prev")}
+            ${ib("next-month", "下个月", "next")}
+          </div>
         </div>
+        <div class="month-pulse">${esc(pulseText)}</div>
       </div>
       <div class="month-head-right">
         ${monthDigestBtn}
@@ -1666,6 +1776,7 @@ async function lockNow(): Promise<void> {
   dayPreviewCache.clear();
   activeSource = "全部";
   activeTag = "";
+  sidebarQuery = "";
   rawExpandedOverride = null;
   view = "journal";
   refresh();
@@ -1806,6 +1917,18 @@ document.addEventListener("click", async (e) => {
       refresh(false, true);
       break;
     }
+    case "clear-sidebar-q": {
+      sidebarQuery = "";
+      const qInput = $("#sidebar-q") as HTMLInputElement | null;
+      if (qInput) {
+        qInput.value = "";
+        qInput.focus();
+      }
+      $("#sidebar-q-clear")?.classList.remove("show");
+      const listEl = $("#sidebar-list");
+      if (listEl) listEl.innerHTML = renderSidebarRowsHtml(buildSidebarItems(activePeriod));
+      break;
+    }
     case "select-item": {
       const sep = val.indexOf(":");
       const p = val.slice(0, sep) as DigestPeriod;
@@ -1816,6 +1939,7 @@ document.addEventListener("click", async (e) => {
     case "jump-day": {
       panel.close();
       activeTag = "";
+      sidebarQuery = "";
       await selectDay(val, { preserveSidebar: false });
       break;
     }
@@ -1825,6 +1949,7 @@ document.addEventListener("click", async (e) => {
       const k = val.slice(sep + 1);
       panel.close();
       activeTag = "";
+      sidebarQuery = "";
       await selectPeriodItem(p, k, false);
       break;
     }
@@ -1834,6 +1959,7 @@ document.addEventListener("click", async (e) => {
       const eid = val.slice(sep + 1);
       panel.close();
       activeTag = "";
+      sidebarQuery = "";
       await selectDay(dk, { expandRaw: true, focusEntryId: eid, preserveSidebar: false });
       break;
     }
@@ -2169,6 +2295,33 @@ panel.addEventListener("click", (e) => {
   const r = panel.getBoundingClientRect();
   if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) {
     panel.close();
+  }
+});
+
+document.addEventListener("compositionstart", (e) => {
+  if ((e.target as HTMLElement | null)?.id === "sidebar-q") {
+    sidebarComposing = true;
+  }
+});
+
+document.addEventListener("compositionend", (e) => {
+  const el = e.target as HTMLInputElement | null;
+  if (el?.id === "sidebar-q") {
+    sidebarComposing = false;
+    sidebarQuery = el.value;
+    $("#sidebar-q-clear")?.classList.toggle("show", sidebarQuery.length > 0);
+    const listEl = $("#sidebar-list");
+    if (listEl) listEl.innerHTML = renderSidebarRowsHtml(buildSidebarItems(activePeriod));
+  }
+});
+
+document.addEventListener("input", (e) => {
+  const el = e.target as HTMLInputElement | null;
+  if (el?.id === "sidebar-q" && !sidebarComposing) {
+    sidebarQuery = el.value;
+    $("#sidebar-q-clear")?.classList.toggle("show", sidebarQuery.length > 0);
+    const listEl = $("#sidebar-list");
+    if (listEl) listEl.innerHTML = renderSidebarRowsHtml(buildSidebarItems(activePeriod));
   }
 });
 
