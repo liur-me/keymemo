@@ -43,8 +43,8 @@ KeyMemo 用极低侵入的方式，把**你自己输入的文字**加密保存�
   - 跳过系统安全输入模式（`IsSecureEventInputEnabled`），并叠加 `AXSecureTextField` 焦点兜底检查。
   - 内置主流密码管理器黑名单（1Password、Bitwarden、KeePassXC、Apple 密码、钥匙串访问）。
   - 默认不记录剪贴板粘贴内容（仅记 `[⌘V]` 标记，需手动开启才记录）。
-- **精简纯 CLI 与外部 AI 整理闭环**  
-  KeyMemo 本身不内置模型、不发起任何网络请求，只通过精简的 `keymemo` 命令行提供检索、导出，以及 **日 / 周 / 月 / 年** 整理素材输出与公钥加密写回（`keymemo digest`），由外部 AI 助手或脚本按需驱动。
+- **精简纯 CLI + 沉浸式双栏手记阅读器**  
+  KeyMemo 本身不内置模型、不发起任何网络请求，只通过精简的 `keymemo` 命令行提供检索、导出，以及 **日 / 周 / 月 / 年** 整理素材输出与公钥加密写回（`keymemo digest`，整理提示词规范见 [`docs/DIGEST_GUIDE.zh-CN.md`](docs/DIGEST_GUIDE.zh-CN.md)）。桌面端采用可折叠双栏阅读布局，支持日/周/月/年四级切换、侧栏实时检索、标签筛选、带月份脉搏与空日贴纸的月历视图、原文抽屉，以及三套内置主题（`暖纸 Paper` / `原生 Native` / `暗房 Darkroom` × 浅色/深色/跟随系统）。
 
 ## 加密与数据流架构
 
@@ -85,8 +85,9 @@ KeyMemo 用极低侵入的方式，把**你自己输入的文字**加密保存�
 | --- | --- |
 | `crates/keymemo-core` | 跨平台 Rust 核心库（Argon2id + X25519 + XChaCha20-Poly1305 分片加密库、日/周/月/年整理金字塔、Tombstone 逻辑删除、输入融合状态机、纯 Rust 多音字拼音校验、可扩展 `ImeCandidateAdapter` 与 `CaptureBackend`） |
 | `crates/keymemo-cli` | 独立 `keymemo` 命令行工具（检索、导出与日/周/月/年整理接口） |
-| `apps/desktop` | Tauri v2 跨平台桌面端（单实例保护、系统托盘、开机自启、系统锁屏/休眠自动锁库、暖纸与暮蓝双主题手记与整理阅读界面） |
+| `apps/desktop` | Tauri v2 跨平台桌面端（单实例保护、系统托盘、开机自启、系统锁屏/休眠自动锁库、可折叠双栏阅读界面、侧栏检索、带月份脉搏与空日贴纸的月历视图，以及 Paper / Native / Darkroom 三套内置主题） |
 | `docs/CRYPTO.md` | 加密协议、分片存储格式与安全边界规范 |
+| `docs/DIGEST_GUIDE.zh-CN.md` | 日 / 周 / 月 / 年手记写作规范、温暖清晰标题指南与可直接复用的 AI 提示词模板（[English](docs/DIGEST_GUIDE.md)） |
 | `docs/MOBILE_FEASIBILITY.zh-CN.md` | 移动端（纯血鸿蒙 / iOS / Android）系统限制调研与暂缓结论（[English](docs/MOBILE_FEASIBILITY.md)） |
 | `scripts/build-macos.sh` | 开源友好的 macOS 本地构建与签名脚本 |
 
@@ -148,6 +149,8 @@ keymemo digest list
 keymemo digest show week 2026-W52
 keymemo digest delete day 2026-12-23
 ```
+
+如需直接复用的正文写作规范、温暖清晰标题指南与开箱即用 AI 提示词模板，请参阅 [`docs/DIGEST_GUIDE.zh-CN.md`](docs/DIGEST_GUIDE.zh-CN.md)。
 
 ## 欢迎贡献
 

@@ -39,8 +39,8 @@ KeyMemo quietly preserves **your own typed text** in a local, end-to-end encrypt
   - Skips OS secure input (`IsSecureEventInputEnabled`) **plus** an `AXSecureTextField` fallback check.
   - Excludes major password managers (1Password, Bitwarden, KeePassXC, Apple Passwords, Keychain Access) out of the box.
   - Never records clipboard paste contents unless explicitly opted in (logs `[⌘V]` marker only).
-- **Standalone CLI & External AI Digest Pipeline**  
-  Query, search, and export your encrypted archive from the terminal (`keymemo`), and drive automated **daily / weekly / monthly / yearly** digests from any external AI agent or script via `keymemo digest`—keeping KeyMemo itself 100% offline with zero built-in LLM keys or network calls.
+- **Standalone CLI & Two-Pane Reading Studio**  
+  Query, search, and export your encrypted archive from the terminal (`keymemo`), and drive automated **daily / weekly / monthly / yearly** digests from any external AI agent or script via `keymemo digest` (see [`docs/DIGEST_GUIDE.md`](docs/DIGEST_GUIDE.md))—keeping KeyMemo itself 100% offline with zero built-in LLM keys or network calls. The Tauri desktop reader pairs a collapsible sidebar (`Day / Week / Month / Year` tabs, instant IME-safe search, tag filters) with an editorial reading canvas, enriched month calendar, collapsible raw-entry drawer, and three built-in themes (`Paper`, `Native`, `Darkroom` × Light/Dark/Auto).
 
 ## Security Architecture
 
@@ -81,8 +81,9 @@ For the full cryptographic specification, AAD bindings, shard format, and threat
 | --- | --- |
 | `crates/keymemo-core` | Cross-platform Rust core: Argon2id/X25519/XChaCha20-Poly1305 sharded vault, periodic digests (`day`/`week`/`month`/`year`), tombstone deletes, input fusion state machine, pure-Rust polyphonic pinyin matcher, pluggable `ImeCandidateAdapter`, and `CaptureBackend` trait |
 | `crates/keymemo-cli` | Standalone `keymemo` CLI (query, search, export, and periodic digest workflow) |
-| `apps/desktop` | Tauri v2 desktop app (single-instance guard, system tray, launch at login, sleep/screen-lock auto-lock, Warm Paper & Dusk Blue editorial journal & digest UI) |
+| `apps/desktop` | Tauri v2 desktop app (single-instance guard, system tray, launch at login, sleep/screen-lock auto-lock, collapsible two-pane reading studio, live sidebar search, enriched month calendar, and 3 built-in themes: Paper / Native / Darkroom) |
 | `docs/CRYPTO.md` | Cryptographic protocol, storage layout, and security boundaries |
+| `docs/DIGEST_GUIDE.md` | Field-tested writing style, title rubric, and reusable AI prompt template for periodic digests ([简体中文](docs/DIGEST_GUIDE.zh-CN.md)) |
 | `docs/MOBILE_FEASIBILITY.md` | Research conclusion on Android, iOS, and HarmonyOS NEXT platform constraints ([简体中文](docs/MOBILE_FEASIBILITY.zh-CN.md)) |
 | `scripts/build-macos.sh` | Open-source-friendly macOS build & local code-signing helper |
 
@@ -144,6 +145,8 @@ keymemo digest list
 keymemo digest show week 2026-W52
 keymemo digest delete day 2026-12-23
 ```
+
+For a field-tested prose & title style guide plus a ready-to-use AI prompt template, see [`docs/DIGEST_GUIDE.md`](docs/DIGEST_GUIDE.md).
 
 ## Contributing
 
