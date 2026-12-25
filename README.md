@@ -26,8 +26,8 @@ KeyMemo quietly preserves **your own typed text** in a local, end-to-end encrypt
 
 - **Zero-Password Background Recording**  
   Set a master passphrase once (any non-empty string). KeyMemo generates an X25519 keypair and stores only the encrypted private key in `vault/vault.meta`. At login, the background daemon loads **only the public key** (`VaultWriter`)—it can seal new entries silently, yet cannot decrypt a single historical record while locked.
-- **Passphrase-Gated Reading & Zeroized RAM**  
-  Opening your timeline, searching, or exporting derives a key via **Argon2id** to unwrap the private key in RAM and build a sub-millisecond in-memory index. Closing the window, hitting the idle timeout, or locking/sleeping your Mac immediately wipes both the secret key and cached plaintext from memory (`zeroize`).
+- **Passphrase-Gated Reading, Optional Touch ID & Zeroized RAM**  
+  Opening your timeline, searching, or exporting derives a key via **Argon2id** to unwrap the private key in RAM and build a sub-millisecond in-memory index (with optional **macOS Touch ID** unlock backed by local Keychain). Closing the window, hitting the idle timeout, or locking/sleeping your Mac immediately wipes both the secret key and cached plaintext from memory (`zeroize`).
 - **Zero Key Files & Conflict-Free Multi-Device Sync**  
   Migrating to a new machine requires only copying or syncing your `vault/` folder (iCloud Drive, Syncthing, Dropbox, etc.) and entering the same passphrase. Each device writes exclusively to its own shard (`YYYY-MM-DD.<device_id>.kmv2`) under OS file locks, and deletions append encrypted **Tombstones**—eliminating sync conflicts and write/delete races.
 - **Instant Passphrase Rotation**  

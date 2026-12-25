@@ -26,6 +26,8 @@ pub struct AppOverview {
     pub secure_input_active: bool,
     pub session_captured_count: usize,
     pub platform: String,
+    pub biometric_available: bool,
+    pub biometric_enabled: bool,
     pub config: KeyMemoConfig,
 }
 
@@ -261,6 +263,8 @@ pub struct AppState {
     pub is_paused: AtomicBool,
     pub secure_input_active: Arc<AtomicBool>,
     pub session_captured_count: Arc<AtomicUsize>,
+    pub biometric_available: AtomicBool,
+    pub biometric_enabled: AtomicBool,
 }
 
 impl AppState {
@@ -276,6 +280,8 @@ impl AppState {
 
         let capture = create_platform_capture();
         let initial_status = capture.status();
+        let bio_avail = crate::biometric::is_available();
+        let bio_enabled = crate::biometric::has_secret(&vault_dir);
 
         Self {
             config: Mutex::new(config),
@@ -288,7 +294,17 @@ impl AppState {
             is_paused: AtomicBool::new(false),
             secure_input_active: Arc::new(AtomicBool::new(false)),
             session_captured_count: Arc::new(AtomicUsize::new(0)),
+            biometric_available: AtomicBool::new(bio_avail),
+            biometric_enabled: AtomicBool::new(bio_enabled),
         }
+    }
+
+    pub fn refresh_biometric_status(&self) {
+        let vault_dir = self.current_vault_dir();
+        self.biometric_available
+            .store(crate::biometric::is_available(), Ordering::SeqCst);
+        self.biometric_enabled
+            .store(crate::biometric::has_secret(&vault_dir), Ordering::SeqCst);
     }
 
     pub fn current_vault_dir(&self) -> PathBuf {
@@ -347,6 +363,8 @@ impl AppState {
             secure_input_active: self.secure_input_active.load(Ordering::SeqCst),
             session_captured_count: self.session_captured_count.load(Ordering::SeqCst),
             platform: std::env::consts::OS.to_string(),
+            biometric_available: self.biometric_available.load(Ordering::SeqCst),
+            biometric_enabled: self.biometric_enabled.load(Ordering::SeqCst),
             config,
         }
     }

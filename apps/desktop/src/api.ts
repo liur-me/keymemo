@@ -47,6 +47,8 @@ export interface AppOverview {
   secureInputActive: boolean;
   sessionCapturedCount: number;
   platform: string;
+  biometricAvailable: boolean;
+  biometricEnabled: boolean;
   config: KeyMemoConfig;
 }
 
@@ -89,8 +91,12 @@ export const api = {
   getOverview: () => invoke<AppOverview>("get_overview"),
   initVault: (passphrase: string, enableAutostart: boolean) =>
     invoke<AppOverview>("init_vault_cmd", { passphrase, enableAutostart }),
-  unlockVault: (passphrase: string) =>
-    invoke<AppOverview>("unlock_vault_cmd", { passphrase }),
+  unlockVault: (passphrase: string, enableBiometric = false) =>
+    invoke<AppOverview>("unlock_vault_cmd", { passphrase, enableBiometric }),
+  unlockWithBiometric: () => invoke<AppOverview>("unlock_with_biometric_cmd"),
+  enableBiometric: (passphrase: string) =>
+    invoke<AppOverview>("enable_biometric_cmd", { passphrase }),
+  disableBiometric: () => invoke<AppOverview>("disable_biometric_cmd"),
   lockVault: () => invoke<AppOverview>("lock_vault_cmd"),
   changePassword: (oldPassphrase: string, newPassphrase: string) =>
     invoke<void>("change_password_cmd", { oldPassphrase, newPassphrase }),
@@ -136,4 +142,10 @@ export const api = {
     listen("keymemo://capture-status", () => cb()),
   onOverviewChanged: (cb: () => void): Promise<UnlistenFn> =>
     listen("keymemo://overview-changed", () => cb()),
+  onWindowShown: (cb: () => void): Promise<UnlistenFn> =>
+    listen("keymemo://window-shown", () => cb()),
+  onWindowFocusedLocked: (cb: () => void): Promise<UnlistenFn> =>
+    listen("keymemo://window-focused-locked", () => cb()),
+  onWindowBlurred: (cb: () => void): Promise<UnlistenFn> =>
+    listen("keymemo://window-blurred", () => cb()),
 };

@@ -1,3 +1,4 @@
+mod biometric;
 mod state;
 
 use keymemo_core::{
@@ -17,10 +18,13 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use uuid::Uuid;
+use zeroize::Zeroize;
 
 const TRAY_ID: &str = "keymemo-tray";
 
 fn show_main_window(app: &AppHandle) {
+    let state = app.state::<Arc<AppState>>();
+    state.refresh_biometric_status();
     #[cfg(target_os = "macos")]
     {
         let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
@@ -30,6 +34,8 @@ fn show_main_window(app: &AppHandle) {
         let _ = win.show();
         let _ = win.set_focus();
     }
+    biometric::activate_app();
+    let _ = app.emit("keymemo://window-shown", ());
 }
 
 fn hide_and_lock_main_window(app: &AppHandle) {
@@ -70,6 +76,8 @@ fn build_tray_menu(app: &AppHandle, overview: &AppOverview) -> tauri::Result<Men
         "初始化并设置主密码…"
     } else if overview.unlocked {
         "打开时间轴"
+    } else if overview.biometric_available && overview.biometric_enabled {
+        "打开时间轴（触控 ID 解锁）"
     } else {
         "打开时间轴（输入密码解锁）"
     };
@@ -201,24 +209,140 @@ async fn init_vault_cmd(
 async fn unlock_vault_cmd(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
-    passphrase: String,
+    mut passphrase: String,
+    enable_biometric: Option<bool>,
 ) -> Result<AppOverview, String> {
     let vault_dir = state.current_vault_dir();
     let device_id = state.current_device_id();
+    let should_enable_bio = enable_biometric.unwrap_or(false);
     let (writer, session) = tauri::async_runtime::spawn_blocking(move || {
-        let reader = VaultReader::unlock_with_device(&vault_dir, &passphrase, &device_id)
-            .map_err(|e| e.to_string())?;
-        let writer = reader.writer();
-        let session = UnlockedSession::from_reader(reader)?;
-        Ok::<_, String>((writer, session))
+        let result = (|| {
+            let reader = VaultReader::unlock_with_device(&vault_dir, &passphrase, &device_id)
+                .map_err(|e| e.to_string())?;
+            if should_enable_bio && biometric::is_available() {
+                let _ = biometric::store_passphrase(
+                    &vault_dir,
+                    &passphrase,
+                    "启用触控 ID 快速解锁 KeyMemo",
+                    true,
+                );
+            }
+            let writer = reader.writer();
+            let session = UnlockedSession::from_reader(reader)?;
+            Ok::<_, String>((writer, session))
+        })();
+        passphrase.zeroize();
+        result
     })
     .await
     .map_err(|e| e.to_string())??;
 
     state.set_unlocked(writer, session);
+    state.refresh_biometric_status();
     start_capture_with_events(&app);
     refresh_tray_menu(&app);
 
+    Ok(state.overview())
+}
+
+#[tauri::command]
+async fn unlock_with_biometric_cmd(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<AppOverview, String> {
+    if state.is_unlocked() {
+        return Ok(state.overview());
+    }
+    let vault_dir = state.current_vault_dir();
+    let device_id = state.current_device_id();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        let passphrase = biometric::retrieve_passphrase(&vault_dir, "解锁你的 KeyMemo 本地记忆库")
+            .map_err(|e| e.into_command_error())?;
+        let reader = match VaultReader::unlock_with_device(&vault_dir, &passphrase, &device_id) {
+            Ok(r) => r,
+            Err(_) => {
+                let _ = biometric::delete_passphrase(&vault_dir);
+                return Err(
+                    "触控 ID 保存的口令已与当前主密码不一致，请改用主密码解锁后重新开启".to_string(),
+                );
+            }
+        };
+        let writer = reader.writer();
+        let session = UnlockedSession::from_reader(reader)?;
+        Ok::<_, String>((writer, session))
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let (writer, session) = match result {
+        Ok(pair) => pair,
+        Err(err) => {
+            state.refresh_biometric_status();
+            refresh_tray_menu(&app);
+            return Err(err);
+        }
+    };
+
+    state.set_unlocked(writer, session);
+    state.refresh_biometric_status();
+    start_capture_with_events(&app);
+    refresh_tray_menu(&app);
+
+    Ok(state.overview())
+}
+
+#[tauri::command]
+async fn enable_biometric_cmd(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    mut passphrase: String,
+) -> Result<AppOverview, String> {
+    if !biometric::is_available() {
+        passphrase.zeroize();
+        return Err("当前设备未启用或不支持触控 ID".to_string());
+    }
+    let vault_dir = state.current_vault_dir();
+    let device_id = state.current_device_id();
+    tauri::async_runtime::spawn_blocking(move || {
+        let result = (|| {
+            // Verify passphrase against vault.meta before saving to Keychain.
+            let _ = VaultReader::unlock_with_device(&vault_dir, &passphrase, &device_id)
+                .map_err(|_| "当前主密码不正确，请核对后重试".to_string())?;
+            biometric::store_passphrase(
+                &vault_dir,
+                &passphrase,
+                "验证触控 ID 以启用快速解锁",
+                true,
+            )
+            .map_err(|e| e.into_command_error())
+        })();
+        passphrase.zeroize();
+        result
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    state.refresh_biometric_status();
+    state.touch_activity();
+    refresh_tray_menu(&app);
+    Ok(state.overview())
+}
+
+#[tauri::command]
+async fn disable_biometric_cmd(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<AppOverview, String> {
+    let vault_dir = state.current_vault_dir();
+    tauri::async_runtime::spawn_blocking(move || {
+        biometric::delete_passphrase(&vault_dir).map_err(|e| e.into_command_error())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    state.refresh_biometric_status();
+    state.touch_activity();
+    refresh_tray_menu(&app);
     Ok(state.overview())
 }
 
@@ -232,21 +356,44 @@ fn lock_vault_cmd(app: AppHandle, state: State<'_, Arc<AppState>>) -> AppOvervie
 
 #[tauri::command]
 async fn change_password_cmd(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
-    old_passphrase: String,
-    new_passphrase: String,
+    mut old_passphrase: String,
+    mut new_passphrase: String,
 ) -> Result<(), String> {
     if !state.is_unlocked() {
+        old_passphrase.zeroize();
+        new_passphrase.zeroize();
         return Err("请先解锁档案后再修改主密码".to_string());
     }
     let vault_dir = state.current_vault_dir();
     tauri::async_runtime::spawn_blocking(move || {
-        VaultReader::change_passphrase(&vault_dir, &old_passphrase, &new_passphrase)
-            .map_err(|e| e.to_string())
+        let result = (|| {
+            VaultReader::change_passphrase(&vault_dir, &old_passphrase, &new_passphrase)
+                .map_err(|e| e.to_string())?;
+            if biometric::has_secret(&vault_dir) {
+                if biometric::store_passphrase(
+                    &vault_dir,
+                    &new_passphrase,
+                    "同步新主密码到触控 ID 钥匙串",
+                    false,
+                )
+                .is_err()
+                {
+                    let _ = biometric::delete_passphrase(&vault_dir);
+                }
+            }
+            Ok::<_, String>(())
+        })();
+        old_passphrase.zeroize();
+        new_passphrase.zeroize();
+        result
     })
     .await
     .map_err(|e| e.to_string())??;
+    state.refresh_biometric_status();
     state.touch_activity();
+    refresh_tray_menu(&app);
     Ok(())
 }
 
@@ -618,9 +765,13 @@ pub fn run() {
                 api.prevent_close();
                 hide_and_lock_main_window(window.app_handle());
             }
-            // Hot-reload digests saved externally via CLI whenever the unlocked window regains focus
+            // Hot-reload digests when unlocked, or notify locked view to prompt Touch ID on focus.
             WindowEvent::Focused(true) => {
                 let st = window.app_handle().state::<Arc<AppState>>();
+                if !st.is_unlocked() {
+                    let _ = window.app_handle().emit("keymemo://window-focused-locked", ());
+                    return;
+                }
                 let changed = {
                     let mut guard = st.session.lock().unwrap();
                     guard
@@ -632,12 +783,18 @@ pub fn run() {
                     let _ = window.app_handle().emit("keymemo://digests-changed", ());
                 }
             }
+            WindowEvent::Focused(false) => {
+                let _ = window.app_handle().emit("keymemo://window-blurred", ());
+            }
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             get_overview,
             init_vault_cmd,
             unlock_vault_cmd,
+            unlock_with_biometric_cmd,
+            enable_biometric_cmd,
+            disable_biometric_cmd,
             lock_vault_cmd,
             change_password_cmd,
             get_day_summaries,

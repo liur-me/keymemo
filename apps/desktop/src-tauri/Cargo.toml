@@ -15,6 +15,9 @@ path = "src/main.rs"
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
+[target.'cfg(target_os = "macos")'.build-dependencies]
+cc = "1"
+
 [dependencies]
 chrono.workspace = true
 keymemo-core = { path = "../../../crates/keymemo-core" }

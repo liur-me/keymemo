@@ -40,6 +40,8 @@ const paths: Record<string, string> = {
   play: "M6 4l14 8-14 8V4z",
   layers: "M12 3 2 8l10 5 10-5-10-5ZM2 13l10 5 10-5M2 18l10 5 10-5",
   edit: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4 12.5-12.5Z",
+  touchid:
+    "M12 10a2 2 0 0 0-2 2c0 1.02-.1 2.51-.26 4M14 13.12c0 2.38 0 6.38-1 8.88M17.29 21.02c.12-.6.43-2.3.5-3.02M2 12a10 10 0 0 1 18-6M2 16h.01M21.8 16c.2-2 .13-5.35 0-6M5 19.5C5.5 18 6 15 6 12a6 6 0 0 1 .34-2M8.65 22c.21-.66.45-1.32.57-2M9 6.8a6 6 0 0 1 9 5.2v2",
 };
 
 const icon = (name: string, width = 16) =>
@@ -178,6 +180,10 @@ let searchItems: MemoEntry[] = [];
 let searchDigestItems: DigestRecord[] = [];
 let searchTimer: number | undefined;
 let setupAutostart = true;
+let unlockEnableBio = false;
+let unlockShowPassword = false;
+let autoBioArmed = true;
+let bioPromptInFlight = false;
 let busy = false;
 let toastTimer: number | undefined;
 
@@ -602,9 +608,93 @@ function renderSetupCover(): void {
   };
 }
 
+async function triggerBiometricUnlock(): Promise<void> {
+  if (
+    !overview ||
+    overview.unlocked ||
+    overview.vaultState !== "initialized" ||
+    !overview.biometricAvailable ||
+    !overview.biometricEnabled ||
+    busy ||
+    bioPromptInFlight
+  ) {
+    return;
+  }
+  busy = true;
+  bioPromptInFlight = true;
+  autoBioArmed = false;
+  const bioBtn = document.querySelector<HTMLButtonElement>('button[data-act="bio-unlock"]');
+  const out = $("#auth-err");
+  if (out) out.textContent = "";
+  if (bioBtn) {
+    bioBtn.disabled = true;
+    bioBtn.innerHTML = `${icon("touchid", 18)}<span>正在验证触控 ID…</span>`;
+  }
+  try {
+    overview = await api.unlockWithBiometric();
+    unlockShowPassword = false;
+    autoBioArmed = true;
+    await syncUnlockedState();
+    refresh();
+  } catch (err) {
+    const msg = String(err);
+    if (!msg.includes("BIOMETRIC_CANCELLED")) {
+      overview = await api.getOverview();
+      if (!overview.biometricEnabled) {
+        unlockShowPassword = true;
+        renderUnlockCover();
+      }
+      const errOut = $("#auth-err");
+      if (errOut) errOut.textContent = msg;
+    }
+    const freshBioBtn = document.querySelector<HTMLButtonElement>('button[data-act="bio-unlock"]');
+    if (freshBioBtn) {
+      freshBioBtn.disabled = false;
+      freshBioBtn.innerHTML = `${icon("touchid", 18)}<span>使用触控 ID 解锁</span>`;
+      freshBioBtn.focus();
+    } else {
+      $("#unlock-pw")?.focus();
+    }
+  } finally {
+    busy = false;
+    bioPromptInFlight = false;
+  }
+}
+
 function renderUnlockCover(): void {
   if (!overview) return;
   const needsPerm = overview.captureStatus.state === "permissionRequired";
+  const bioReady = overview.biometricAvailable && overview.biometricEnabled;
+  const bioCanOptIn = overview.biometricAvailable && !overview.biometricEnabled;
+
+  // Touch ID-first cover when biometric unlock is enabled and user hasn't switched to password fallback.
+  if (bioReady && !unlockShowPassword) {
+    page.innerHTML = `<div class="cover-card" id="unlock-bio-card">
+      ${seal}
+      <h1>欢迎回来</h1>
+      ${coverStatusLine(overview)}
+      <div class="bio-hero">
+        <div class="bio-badge">${icon("touchid", 28)}</div>
+        <div class="bio-hint">轻触指纹即可翻开本地加密手记</div>
+      </div>
+      <output role="alert" class="auth-err" id="auth-err"></output>
+      ${btn(
+        "bio-unlock",
+        "使用触控 ID 解锁",
+        `${icon("touchid", 18)}<span>${busy ? "正在验证触控 ID…" : "使用触控 ID 解锁"}</span>`,
+        "primary bio-btn",
+        busy ? "disabled" : ""
+      )}
+      <div class="cover-alt-row">
+        ${btn("use-pw-unlock", "改用主密码解锁", "改用主密码解锁", "inline-link")}
+        ${needsPerm ? btn("perm-guide", "授予系统权限", "授予系统权限", "inline-link") : ""}
+      </div>
+    </div>`;
+
+    document.querySelector<HTMLButtonElement>('button[data-act="bio-unlock"]')?.focus();
+    return;
+  }
+
   page.innerHTML = `<form class="cover-card" id="unlock-form" autocomplete="off">
     ${seal}
     <h1>欢迎回来</h1>
@@ -613,9 +703,26 @@ function renderUnlockCover(): void {
       <input id="unlock-pw" autocomplete="off" type="password" placeholder="输入主密码翻开手记" aria-label="主密码" required>
       ${ib("eye:unlock-pw", "显示密码", "eye")}
     </label>
+    ${
+      bioCanOptIn
+        ? `<div class="setup-option">
+             <span>解锁后启用触控 ID</span>
+             ${btn(
+               "toggle-unlock-bio",
+               "解锁后启用触控 ID",
+               "<i></i>",
+               `toggle ${unlockEnableBio ? "on" : ""}`,
+               `role="switch" aria-checked="${unlockEnableBio}"`
+             )}
+           </div>`
+        : ""
+    }
     <output role="alert" class="auth-err" id="auth-err"></output>
     <button class="primary" type="submit" ${busy ? "disabled" : ""}>${busy ? "正在解锁…" : "解锁"} ${icon("arrow", 16)}</button>
-    ${needsPerm ? btn("perm-guide", "授予系统权限", "授予系统权限以开始记录", "inline-link") : ""}
+    <div class="cover-alt-row">
+      ${bioReady ? btn("use-bio-unlock", "返回触控 ID 解锁", "返回触控 ID 解锁", "inline-link") : ""}
+      ${needsPerm ? btn("perm-guide", "授予系统权限", "授予系统权限以开始记录", "inline-link") : ""}
+    </div>
   </form>`;
 
   $("#unlock-pw")?.focus();
@@ -634,12 +741,19 @@ function renderUnlockCover(): void {
       return;
     }
     busy = true;
+    const wantBio = bioCanOptIn && unlockEnableBio;
     const submitBtn = form.querySelector("button[type=submit]") as HTMLButtonElement;
     submitBtn.disabled = true;
     try {
-      overview = await api.unlockVault(pw);
+      overview = await api.unlockVault(pw, wantBio);
+      unlockEnableBio = false;
+      unlockShowPassword = false;
+      autoBioArmed = true;
       await syncUnlockedState();
       refresh();
+      if (wantBio && overview.biometricEnabled) {
+        say("已启用触控 ID 解锁");
+      }
     } catch (err) {
       out.textContent = String(err);
       submitBtn.disabled = false;
@@ -1433,6 +1547,20 @@ function openPreferencesModal(): void {
       icon(isPaused ? "play" : "pause") + (isPaused ? "恢复后台记录" : "暂停后台记录") + `<small>${isPaused ? "已暂停" : "记录中"}</small>`,
       "line-btn"
     )}
+    ${
+      overview?.biometricAvailable
+        ? `<div class="pref-row">
+             <div class="pref-label"><span>触控 ID 解锁</span><small>仅存于本机钥匙串，不联网同步</small></div>
+             ${btn(
+               "toggle-biometric",
+               "触控 ID 解锁",
+               "<i></i>",
+               `toggle ${overview.biometricEnabled ? "on" : ""}`,
+               `role="switch" aria-checked="${overview.biometricEnabled}"`
+             )}
+           </div>`
+        : ""
+    }
     ${btn("privacy", "记录与隐私", icon("shield") + "记录与隐私" + icon("next", 15), "line-btn")}
     ${btn("passwd-sheet", "修改主密码", icon("key") + "修改主密码" + icon("next", 15), "line-btn")}
     <div class="shortcuts-foot"><span>搜索 <kbd>⌘K</kbd></span><span>锁定 <kbd>⌘L</kbd></span><span>目录 <kbd>⌘\\</kbd></span><span>设置 <kbd>⌘,</kbd></span></div>`,
@@ -1518,6 +1646,49 @@ function openPrivacySheet(): void {
       await patchConfig({ idleFlushSecs: val });
     };
   }
+}
+
+function openEnableBiometricSheet(): void {
+  popup(
+    "启用触控 ID 解锁",
+    `<p class="hint">输入一次当前主密码并验证触控 ID，后续翻看手记即可轻触解锁。口令仅加密保存在本机钥匙串，不上传云端。</p>
+     <form id="bio-enable-form" autocomplete="off">
+       <label class="field" style="margin-bottom:10px">
+         <input id="bio-pw" autocomplete="off" type="password" placeholder="输入当前主密码" aria-label="当前主密码" required>
+         ${ib("eye:bio-pw", "显示密码", "eye")}
+       </label>
+       <output role="alert" class="auth-err" id="bio-err"></output>
+       <div class="actions">
+         <button class="primary bio-btn" type="submit">${icon("touchid", 16)}<span>验证触控 ID 并开启</span></button>
+       </div>
+     </form>`,
+    "",
+    "prefs"
+  );
+
+  $("#bio-pw")?.focus();
+  const form = $("#bio-enable-form") as HTMLFormElement;
+  form.onsubmit = async (ev) => {
+    ev.preventDefault();
+    const pw = ($("#bio-pw") as HTMLInputElement).value;
+    const out = $("#bio-err")!;
+    if (!pw) {
+      out.textContent = "请输入当前主密码。";
+      return;
+    }
+    const submitBtn = form.querySelector("button[type=submit]") as HTMLButtonElement;
+    submitBtn.disabled = true;
+    out.textContent = "";
+    try {
+      overview = await api.enableBiometric(pw);
+      openPreferencesModal();
+      say("已启用触控 ID 解锁");
+    } catch (err) {
+      const msg = String(err);
+      out.textContent = msg.includes("BIOMETRIC_CANCELLED") ? "已取消触控 ID 验证。" : msg;
+      submitBtn.disabled = false;
+    }
+  };
 }
 
 function openPasswordSheet(): void {
@@ -1766,6 +1937,8 @@ async function stepItem(direction: "older" | "newer"): Promise<void> {
 }
 
 async function lockNow(): Promise<void> {
+  unlockShowPassword = false;
+  autoBioArmed = false;
   panel.close();
   panel.innerHTML = "";
   overview = await api.lockVault();
@@ -2048,6 +2221,45 @@ document.addEventListener("click", async (e) => {
     case "passwd-sheet":
       openPasswordSheet();
       break;
+    case "bio-unlock":
+      await triggerBiometricUnlock();
+      break;
+    case "use-pw-unlock":
+      unlockShowPassword = true;
+      autoBioArmed = false;
+      renderUnlockCover();
+      break;
+    case "use-bio-unlock":
+      unlockShowPassword = false;
+      renderUnlockCover();
+      await triggerBiometricUnlock();
+      break;
+    case "toggle-unlock-bio": {
+      unlockEnableBio = !unlockEnableBio;
+      const sw = document.querySelector<HTMLButtonElement>('button[data-act="toggle-unlock-bio"]');
+      if (sw) {
+        sw.classList.toggle("on", unlockEnableBio);
+        sw.setAttribute("aria-checked", String(unlockEnableBio));
+      } else {
+        renderUnlockCover();
+      }
+      break;
+    }
+    case "toggle-biometric": {
+      if (!overview?.biometricAvailable) break;
+      if (overview.biometricEnabled) {
+        try {
+          overview = await api.disableBiometric();
+          openPreferencesModal();
+          say("已关闭触控 ID 解锁");
+        } catch (err) {
+          say(String(err));
+        }
+      } else {
+        openEnableBiometricSheet();
+      }
+      break;
+    }
     case "perm-guide":
       openPermissionGuideSheet();
       break;
@@ -2378,6 +2590,61 @@ async function bootstrap(): Promise<void> {
   }
   refresh();
 
+  if (
+    overview.vaultState === "initialized" &&
+    !overview.unlocked &&
+    overview.biometricAvailable &&
+    overview.biometricEnabled
+  ) {
+    window.setTimeout(() => {
+      if (autoBioArmed && !unlockShowPassword) {
+        void triggerBiometricUnlock();
+      }
+    }, 160);
+  }
+
+  await api.onWindowShown(async () => {
+    unlockShowPassword = false;
+    autoBioArmed = true;
+    overview = await api.getOverview();
+    if (
+      overview.vaultState === "initialized" &&
+      !overview.unlocked &&
+      overview.biometricAvailable &&
+      overview.biometricEnabled
+    ) {
+      refresh();
+      window.setTimeout(() => {
+        if (autoBioArmed && !unlockShowPassword) {
+          void triggerBiometricUnlock();
+        }
+      }, 180);
+    }
+  });
+
+  await api.onWindowBlurred(() => {
+    if (overview && !overview.unlocked && !bioPromptInFlight) {
+      autoBioArmed = true;
+    }
+  });
+
+  await api.onWindowFocusedLocked(async () => {
+    if (!autoBioArmed || unlockShowPassword || bioPromptInFlight || busy) return;
+    overview = await api.getOverview();
+    if (
+      overview.vaultState === "initialized" &&
+      !overview.unlocked &&
+      overview.biometricAvailable &&
+      overview.biometricEnabled
+    ) {
+      window.setTimeout(() => {
+        if (autoBioArmed && !unlockShowPassword) {
+          void triggerBiometricUnlock();
+        }
+      }, 120);
+    }
+  });
+
   await api.onEntryCaptured(async (dayKey) => {
     overview = await api.getOverview();
     if (isCover()) {
@@ -2400,6 +2667,7 @@ async function bootstrap(): Promise<void> {
 
   await api.onVaultLocked(async () => {
     overview = await api.getOverview();
+    unlockShowPassword = false;
     panel.close();
     panel.innerHTML = "";
     days = [];
